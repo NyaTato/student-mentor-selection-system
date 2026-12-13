@@ -29,10 +29,21 @@
 | `docs/interview-notes.md` | 面试问答要点（并发/缓存/鉴权/状态机） |
 | `docs/third-party-notices.md` | 第三方依赖许可证清单（按本地包元数据整理） |
 
-历史内部文档/会议纪要/旧性能报告不在公开链接中引用。以下为早期版本的界面示例，取自隔离 SQLite 演示库，角色、学生和导师均为虚构数据：
+## 三个角色看到的界面
 
-![管理员仪表盘](docs/screenshots/admin-dashboard.jpg)
-![管理员人工分配](docs/screenshots/admin-manual-assignment.jpg)
+以下截图来自本地 Django、Vue 和 SQLite 演示库，所有账号、申请和录取记录均为虚构样例。
+
+管理员可按班级核对全体学生。三行分别展示已录取、待审核和未提交的学生。
+
+![管理员按班级查看第一轮结果](docs/screenshots/admin-class-results.jpg)
+
+学生可浏览负责其专业的导师，比较招生名额与当前轮次申请人数。
+
+![学生端按专业展示导师](docs/screenshots/student-major-directory.jpg)
+
+导师可核对名额及自己收到的申请。图中系统处于第一轮填报阶段，审核操作尚未开放。
+
+![导师端申请列表](docs/screenshots/teacher-applications.jpg)
 
 ## 架构速览
 
@@ -41,7 +52,9 @@ flowchart LR
   Browser[Vue3 SPA<br/>Pinia + http v1/v2] -->|/api/v1 · /api/v2| Django[Django5 + DRF<br/>View → Service → Repository → Model]
   Django -->|行锁 + 唯一约束<br/>座位唯一真相| MySQL[(MySQL8)]
   Django -->|分布式锁辅助<br/>Celery/Beat/限流/黑名单| Redis[(Redis)]
-  Django -->|异步任务| MQ[RabbitMQ + Celery]
+  Django -->|独立任务及尝试记录| Queue[(数据库任务表)]
+  Worker[run_durable_worker] -->|领取与续租| Queue
+  Django -->|Celery 任务| MQ[RabbitMQ]
 ```
 
 ```mermaid
@@ -79,7 +92,7 @@ stateDiagram-v2
 
 ## 全新复现（Windows 友好）
 
-前置：Python 3.12+、Node 20+、MySQL 8（仅生产/回归需要；演示不需要）。
+前置：Python 3.12+、Node.js 20.19 及以上的 20.x，或 22.12 及以上版本、MySQL 8（仅生产/回归需要；演示不需要）。
 
 ```bat
 :: 后端（精确复现：已验证的冻结依赖）
@@ -112,7 +125,7 @@ npm run dev
 cd mentor-select-backend
 mkdir work
 python manage.py migrate --settings=config.settings.demo
-python manage.py seed_demo --settings=config.settings.demo [--password 自设密码]
+python manage.py seed_demo --settings=config.settings.demo
 python manage.py runserver 127.0.0.1:8000 --settings=config.settings.demo
 ```
 
@@ -121,7 +134,9 @@ python manage.py runserver 127.0.0.1:8000 --settings=config.settings.demo
 - 密码：`--password` 或 `SMSP_DEMO_PASSWORD`，均未提供则按进程随机 `secrets.token_urlsafe(16)`，只打印一次，不写文件、无硬编码密码。文档中不提供固定演示密码。
 - 故意降级：原生 Redis 指向不可用端口（`127.0.0.1:1/DB15`），需要真 Redis 的自动推进/自动分配在演示中不可用；`DEBUG=False`；JWT 签名密钥按进程随机，与生产密钥体系完全隔离。请勿以 `0.0.0.0` 对外暴露演示。
 
-## 已验证结果（只写证据内事实，2026-10-16）
+## 2026 年 10 月历史测试记录
+
+下表对应当时版本。本次公开版的验证范围见 [测试记录](docs/testing.md)。
 
 | 项目 | 证据内结论 |
 |---|---|

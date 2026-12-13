@@ -1,6 +1,8 @@
 # 本地开发与演示
 
-## 1. 全新复现（Windows 友好）
+## 1. Windows 本地启动
+
+准备 Python 3.12+，以及满足 Vite 要求的 Node.js（20.x 至少 20.19，或 22.12 及以上）。后端默认开发配置需本机 MySQL 等服务；只查看三种角色页面可直接使用第 3 节的 SQLite 配置。
 
 ```bat
 :: 后端（精确复现）
@@ -28,6 +30,8 @@ npm run build
 `.env.local` 设 `VITE_API_BASE_URL=http://localhost:8000/api/v1`
 （v2 基地址默认 `/api/v2`，见 `src/api/http.ts`）。
 
+浏览器打开 Vite 输出的本地地址。默认开发代理指向 127.0.0.1:8000。领取数据库持久任务的独立进程使用同一套后端配置运行 `python manage.py run_durable_worker`。
+
 ## 2. 环境变量
 
 - 后端示例：`mentor-select-backend/.env.example`；前端示例：`mentor-select-frontend/.env.example`；
@@ -42,7 +46,7 @@ npm run build
 cd mentor-select-backend
 mkdir work
 python manage.py migrate --settings=config.settings.demo
-python manage.py seed_demo --settings=config.settings.demo [--password 自设密码]
+python manage.py seed_demo --settings=config.settings.demo
 python manage.py runserver 127.0.0.1:8000 --settings=config.settings.demo
 ```
 

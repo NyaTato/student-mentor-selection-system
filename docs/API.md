@@ -3,6 +3,8 @@
 > 路由真相：`mentor-select-backend/config/urls.py` 挂载 `api/v1/ → config.api_urls`、`api/v2/ → api.urls`。
 > 下表按源码分类；“路由复用”指同一 View 被 v1/v2 同时 include，不是重写两套功能。
 
+学生导师目录使用 `GET /api/v2/teachers/profiles/directory/?academic_year=<id>`。学生的专业取自当前登录者档案；响应含 `responsible_majors`、`max_quota`、`admitted_count`、`remaining_quota` 和当轮申请统计。管理员第一轮报表包含未提交的学生，供班级结果核对。
+
 ## 1. v2 状态表
 
 | 组 | 范围 | 说明 |

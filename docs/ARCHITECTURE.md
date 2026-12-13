@@ -20,6 +20,8 @@ flowchart LR
   Django -->|异步任务| MQ[RabbitMQ + Celery/Beat]
 ```
 
+持久任务保存在数据库中。独立的 `run_durable_worker` 进程轮询可执行任务，记录尝试、租约到期时间及重试状态。Celery 任务使用自己的执行路径。
+
 ## 3. 业务工作流（双轮 + 分配）
 
 ```mermaid
@@ -39,11 +41,13 @@ stateDiagram-v2
 
 角色：学生仅本人；导师仅本人名下申请/录取 + 有真实申请或录取关系的学生（档案整行级裁剪，`total` 与行同过滤；无关系教师读他人返回 404/空）；管理员全量。学生 `phone` 仅本人/管理员/有关系导师可见，其余 `null`。
 
+学生导师目录按登录学生的规范化专业精确匹配导师负责的专业，一位导师可负责多个专业。目录按学年提供名额、录取和申请人数汇总。组队志愿与个人志愿共享学生和录取约束；已加入有效队伍的学生由队长提交志愿。管理员第一轮报表从全体学生出发，因此未提交学生也会出现在班级结果中。
+
 ## 4. 权威数据源与分层边界
 
 - 权威数据源：canonical `apps` 模型。档案：`User` + `StudentProfile`/`TeacherProfile`/`AdminProfile`（主键均为 `user_id`，`id == user_id`）；业务：`Application` / `Admission` / `TeacherQuota` / `SystemState` / `AcademicYear` / `Announcement` 等。`lib/service + lib/db_manager` 是 v2 档案路由的 canonical ORM 适配器（单写），不是第二套业务。
 - 边界：View 只做请求/响应转换；Service 持有事务与业务规则；Repository 只做查询与加锁读（含 `get_by_id_for_update`、当前读计数）；Model 定义表/约束/索引。`api/views/student.py` 的授权关系查询已下沉到 Service，不再直查业务表。
-- v1/v2 关系：档案 CRUD 是 v2 重建功能（`api/views/*`）；业务模块是路由复用——`api/urls.py（/api/v2/…）` 与 `config/api_urls.py（/api/v1/…）` include 同一套 `apps.*.urls`/View，v1/v2 读同一份业务状态。`imports`/`logs` 仍只 v1；`auth` 按契约保留 v1。旧 `model/entity（managed=False）`、`lib/db_manager/base_db.py` 为无业务引用的归档；原项目的 `model/sql/*.sql` 未纳入公开副本。
+- v1/v2 关系：档案 CRUD 是 v2 重建功能（`api/views/*`）；业务模块是路由复用——`api/urls.py（/api/v2/…）` 与 `config/api_urls.py（/api/v1/…）` include 同一套 `apps.*.urls`/View，v1/v2 读同一份业务状态。v2 同时注册认证、导入、日志、团队与持久任务接口。旧 `model/entity（managed=False）`、`lib/db_manager/base_db.py` 为无业务引用的归档；原项目的 `model/sql/*.sql` 未纳入公开副本。
 - 旧双表库：不提供旧生产库自动迁移；历史 legacy 自增 `id` 与新 `user_id` 语义不可混用，需按 `user_id` 离线对账（见 `docs/development.md`）。
 
 ## 5. 并发与 Redis 的真实定位
@@ -56,7 +60,6 @@ stateDiagram-v2
 
 `config/settings/{base,dev,prod,test,test_mysql,demo} + key_guard`。生产 `prod.py` 启动即校验原始环境变量：`SECRET_KEY` 非空、≥50、不含占位标记；`JWT_SIGNING_KEY` 为空则回退已校验 `SECRET_KEY`，显式设置须 ≥32 且非占位。`dev/test/demo` 不受该 guard 影响。演示配置见 `docs/development.md`（SQLite 固定文件、Redis 故意不可用、JWT 按进程随机）。
 
-## 7. 已验证证据（摘要，详情见 `docs/testing.md`）
+## 7. 验证范围
 
-- 补丁验证运行时 SQLite 全量：808 passed / 6 MySQL-only skipped（2026-10-16）；全新一次性 MySQL 全量：814 passed（含 6 严格并发测试）。
-- 前端 `npm run build`（vue-tsc + Vite）最终重跑通过；隔离演示库完成三角色浏览器核心流程，真实 Redis 分布式流程未做浏览器验证。详见 `docs/testing.md`。
+本轮使用 SQLite 演示库在浏览器中核对了管理员、学生、导师三个页面。2026 年 10 月的 MySQL 并发与全量测试结果另列于[测试记录](testing.md)。
