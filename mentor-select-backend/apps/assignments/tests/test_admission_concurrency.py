@@ -32,7 +32,6 @@
     DB_ENGINE=django.db.backends.mysql \
     pytest apps/assignments/tests/test_admission_concurrency.py -v
 
-作者侧未执行本文件（无 shell 权限），需由 Codex 在 MySQL 环境运行验证。
 """
 from __future__ import annotations
 
@@ -58,7 +57,7 @@ from apps.common.error_codes import ErrorCode
 from apps.common.exceptions import BusinessException
 from apps.students.models import StudentProfile
 from apps.system.models import SystemState
-from apps.teachers.models import TeacherProfile, TeacherQuota
+from apps.teachers.models import Major, TeacherProfile, TeacherQuota
 from apps.users.models import User
 
 # --- 后端能力探测 -----------------------------------------------------------
@@ -99,12 +98,16 @@ def _make_users(n_students: int, *, suffix: str = ""):
         role=UserRole.TEACHER.value,
         status=1,
     )
-    TeacherProfile.objects.create(
+    teacher_profile = TeacherProfile.objects.create(
         user=teacher_user,
         teacher_number=f"CT{suffix or '0001'}",
         name="并发导师",
         college="计算机学院",
     )
+    major, _ = Major.objects.get_or_create(
+        name="计算机科学", defaults={"normalized_name": "计算机科学"}
+    )
+    teacher_profile.majors.add(major)
     students = []
     for i in range(n_students):
         user = User.objects.create_user(
@@ -448,7 +451,8 @@ def test_quota_lowering_is_serialized_against_admission():
     )
 
 
-def test_round2_concurrent_last_seat_yields_single_approved_application():
+@pytest.mark.parametrize("competitor_count", [2, 10, 50, 100])
+def test_round2_concurrent_last_seat_yields_single_approved_application(competitor_count):
     """第二轮真正的并发『抢最后一个座位』（ApplicationService.create 端到端）。
 
     场景：quota=1，系统状态 SECOND_ROUND_OPEN，两个学生第一轮均 REJECTED，
@@ -460,7 +464,7 @@ def test_round2_concurrent_last_seat_yields_single_approved_application():
     - 失败方事务回滚，不留任何第二轮申请行（无半成品脏数据）
     """
     year = _make_year()
-    teacher_user, students = _make_users(2)
+    teacher_user, students = _make_users(competitor_count)
     teacher = TeacherProfile.objects.get(pk=teacher_user.id)
     TeacherQuota.objects.create(academic_year=year, teacher_id=teacher_user.id, max_quota=1)
     _init_state(year, SystemStateValue.SECOND_ROUND_OPEN.value)
@@ -475,8 +479,8 @@ def test_round2_concurrent_last_seat_yields_single_approved_application():
             status=ApplicationStatus.REJECTED.value,
         )
 
-    barrier = threading.Barrier(2)
-    results = [None, None]
+    barrier = threading.Barrier(competitor_count)
+    results = [None] * competitor_count
     snapshot = (year.id, teacher_user.id)
     threads = [
         threading.Thread(
@@ -490,9 +494,9 @@ def test_round2_concurrent_last_seat_yields_single_approved_application():
                 "body": _round2_body(year.id, students[i], teacher),
             },
         )
-        for i in range(2)
+        for i in range(competitor_count)
     ]
-    _run_threads(threads)
+    _run_threads(threads, timeout=180)
     _assert_no_unexpected(results)
 
     round2_apps = Application.objects.filter(
@@ -516,20 +520,20 @@ def test_round2_concurrent_last_seat_yields_single_approved_application():
     assert winner_admission.student_id == winner_app.student_id
 
     assert _statuses(results).count("ok") == 1, f"应恰好一个线程成功，实际={results!r}"
-    assert _rejected_error_codes(results) == [ErrorCode.ADMISSION_QUOTA_FULL], (
-        "失败方必须是『名额已满』业务拒绝，实际="
+    assert _rejected_error_codes(results).count(ErrorCode.ADMISSION_QUOTA_FULL) == competitor_count - 1, (
+        "所有失败方都必须是『名额已满』业务拒绝，实际="
         f"{_rejected_error_codes(results)!r}（全部结果={results!r}）"
     )
 
     # 回滚检查：失败方不得留下任何第二轮申请行（半成品）
-    loser = next(s for s in students if s.user_id != winner_app.student_id)
+    losers = [s for s in students if s.user_id != winner_app.student_id]
     assert not Application.objects.filter(
         academic_year=year,
-        student=loser,
+        student__in=losers,
         round=ApplicationRound.SECOND_ROUND.value,
     ).exists(), "失败方的第二轮申请未被回滚，留下了脏数据"
     assert not Admission.objects.filter(
-        academic_year=year, student=loser
+        academic_year=year, student__in=losers
     ).exists(), "失败方不应有录取记录"
 
 
@@ -579,14 +583,18 @@ def test_round2_cancel_releases_exact_seat_then_other_student_claims_it():
     ).exists()
 
     # 3. 取消第二轮申请：恰好释放与该申请绑定的那一条录取记录
-    cancelled = service.cancel_second_round(app1.id, operator_user=first.user)
-    # Django clears the returned instance's primary key after delete().
+    cancelled = service.cancel_second_round(
+        app1.id, operator_user=first.user, expected_version=app1.version
+    )
+    cancelled.refresh_from_db()
     assert cancelled.student_id == first.user_id
     assert cancelled.round == ApplicationRound.SECOND_ROUND.value
     assert not Admission.objects.filter(pk=admission1.pk).exists(), (
         "取消第二轮申请必须删除与之精确关联的录取记录（释放恰好一个名额）"
     )
-    assert not Application.objects.filter(pk=app1.pk).exists(), "取消后应删除该申请行"
+    app1.refresh_from_db()
+    assert app1.status == ApplicationStatus.CANCELLED.value
+    assert app1.pk == cancelled.pk
     assert Admission.objects.filter(
         academic_year=year, teacher_id=teacher_user.id
     ).count() == 0, "取消后该导师本学年应为 0 条录取"

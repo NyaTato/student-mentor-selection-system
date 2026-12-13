@@ -94,11 +94,15 @@ class UserSerializer(serializers.ModelSerializer):
         return user
 
     def update(self, instance, validated_data):
+        old_role = instance.role
+        old_status = instance.status
         password = validated_data.pop("password", None)
         for attr, value in validated_data.items():
             setattr(instance, attr, value)
         if password:
             instance.set_password(password)
+        if password or instance.role != old_role or instance.status != old_status:
+            instance.auth_token_version += 1
         instance.save()
         return instance
 
@@ -134,11 +138,15 @@ class UserUpdateSerializer(serializers.ModelSerializer):
         return value
 
     def update(self, instance, validated_data):
+        old_role = instance.role
+        old_status = instance.status
         password = validated_data.pop("password", None)
         for attr, value in validated_data.items():
             setattr(instance, attr, value)
         if password:
             instance.set_password(password)
+        if password or instance.role != old_role or instance.status != old_status:
+            instance.auth_token_version += 1
         instance.save()
         return instance
 

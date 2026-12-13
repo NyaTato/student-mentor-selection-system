@@ -62,15 +62,7 @@ function createDefaultState() {
     systemState: SystemState.INIT,
     currentAcademicYearId: 0,
     academicYears: [] as AcademicYear[],
-    systemStateSchedule: {
-      academicYearId: 0,
-      firstRoundStartAt: null,
-      firstRoundEndAt: null,
-      teacherReviewEndAt: null,
-      secondRoundEndAt: null,
-      autoEnabled: false,
-      updatedAt: new Date().toISOString(),
-    } as SystemStateSchedule,
+    systemStateSchedule: null as SystemStateSchedule | null,
     stateHistory: [] as StateHistory[],
     autoAssignmentLogs: [] as AutoAssignmentLog[],
     importTasks: [] as ImportTask[],
@@ -101,7 +93,7 @@ export const useSharedStore = defineStore('shared', () => {
   const academicYears = ref<AcademicYear[]>(defaults.academicYears)
 
   /* 系统状态切换配置 */
-  const systemStateSchedule = ref<SystemStateSchedule>(defaults.systemStateSchedule)
+  const systemStateSchedule = ref<SystemStateSchedule | null>(defaults.systemStateSchedule)
 
   /* 状态变更历史（只追加） */
   const stateHistory = ref<StateHistory[]>(defaults.stateHistory)
@@ -197,22 +189,12 @@ export const useSharedStore = defineStore('shared', () => {
     })
 
     systemState.value = data.systemState
-    if (data.currentAcademicYearId !== null) {
-      currentAcademicYearId.value = data.currentAcademicYearId
-    }
+    currentAcademicYearId.value = data.currentAcademicYearId ?? 0
     academicYears.value = data.academicYears
-    if (data.systemStateSchedule) {
-      systemStateSchedule.value = data.systemStateSchedule
-    }
+    systemStateSchedule.value = data.systemStateSchedule
     stateHistory.value = data.stateHistory
-    students.value = data.students.map((s) => ({
-      ...s,
-      status: AccountStatus.ACTIVE,
-    })) as StudentWithStatus[]
-    teachers.value = data.teachers.map((t) => ({
-      ...t,
-      status: AccountStatus.ACTIVE,
-    })) as TeacherWithStatus[]
+    students.value = data.students as StudentWithStatus[]
+    teachers.value = data.teachers as TeacherWithStatus[]
     admins.value = data.admins
     applications.value = data.applications
     admissions.value = data.admissions

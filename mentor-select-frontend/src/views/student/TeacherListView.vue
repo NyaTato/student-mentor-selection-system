@@ -1,13 +1,15 @@
 <script setup lang="ts">
-import { ref, computed } from 'vue'
-import { useRouter } from 'vue-router'
+import { onMounted, ref, computed, watch } from 'vue'
+import { ElMessage, ElMessageBox } from 'element-plus'
 import { useStudentStore } from '@/stores/student'
-import type { TeacherInfo } from '@/types'
+import { useSharedStore } from '@/stores/shared'
+import { SystemState, type TeacherInfo } from '@/types'
+import { teamApi, type StudentTeam } from '@/api/teams'
 import AppCard from '@/components/base/AppCard.vue'
 import TeacherDetailDialog from '@/components/base/TeacherDetailDialog.vue'
 
 const studentStore = useStudentStore()
-const router = useRouter()
+const sharedStore = useSharedStore()
 
 /* 搜索词 — 按姓名搜索 */
 const searchKeyword = ref('')
@@ -17,6 +19,59 @@ const selectedDepartment = ref('')
 
 /* 选中的导师（用于详情弹窗） */
 const selectedTeacher = ref<TeacherInfo | null>(null)
+const team = ref<StudentTeam | null>(null)
+const submittingPreference = ref(false)
+const currentPage = ref(1)
+const pageSize = 10
+
+const canSubmitFirstRoundTeamPreference = computed(() => Boolean(
+  studentStore.systemState === SystemState.FIRST_ROUND_OPEN
+  && team.value?.status === 1
+  && team.value.is_leader
+  && team.value.active_member_count > 0
+  && team.value.active_member_count <= team.value.max_members
+  && !team.value.applications.some((app) => app.round === 1
+    && (app.status === 1 || app.status === 2)),
+))
+
+function teacherMatchesTeam(teacher: TeacherInfo | null) {
+  return Boolean(teacher && team.value?.members.length
+    && team.value.members.every((member) => member.major
+      && (teacher.responsibleMajors ?? []).includes(member.major)))
+}
+
+async function loadMyTeam() {
+  const yearId = sharedStore.currentAcademicYearId
+  if (yearId) team.value = await teamApi.mine(yearId)
+}
+
+async function applyFromDetail(teacherId: number) {
+  const currentTeam = team.value
+  const teacher = selectedTeacher.value
+  if (!canSubmitFirstRoundTeamPreference.value || !currentTeam || !teacher || !teacherMatchesTeam(teacher) || submittingPreference.value) return
+  const roster = currentTeam.members.map((member) => `${member.name}（${member.class_name}）`).join('、')
+  try {
+    await ElMessageBox.confirm(
+      `队伍：${currentTeam.team_no}\n成员：${roster}\n导师：${teacher.name}\n提交后将作为整队第一轮志愿。`,
+      '确认填报队伍志愿',
+      { type: 'warning', confirmButtonText: '确认填报', cancelButtonText: '再检查一下' },
+    )
+  } catch { return }
+  submittingPreference.value = true
+  try {
+    await teamApi.submit(currentTeam, teacherId, 1)
+    await loadMyTeam()
+    await sharedStore.loadFromServer()
+    selectedTeacher.value = null
+    ElMessage.success('整队志愿已提交')
+  } catch (error) {
+    ElMessage.error(error instanceof Error ? error.message : '志愿提交失败，请刷新后重试')
+  } finally {
+    submittingPreference.value = false
+  }
+}
+
+onMounted(() => { void loadMyTeam() })
 
 /* 学院列表 — 从导师数据中提取去重 */
 const departments = computed(() => {
@@ -25,15 +80,31 @@ const departments = computed(() => {
   return Array.from(set)
 })
 
-/* 过滤后的导师列表 */
+/* 完整目录只在进入时读取；搜索、自然排序和分页均在本地完成。 */
 const filteredTeachers = computed(() => {
   const keyword = searchKeyword.value.trim().toLowerCase()
   const dept = selectedDepartment.value
   return studentStore.teachers.filter((t) => {
-    const matchName = keyword ? t.name.toLowerCase().includes(keyword) : true
+    const searchable = [
+      t.name, t.teacherNumber, t.department, t.researchArea,
+      t.profile, t.projectDirection, t.researchTopics, t.requirements,
+    ].join(' ').toLowerCase()
+    const matchKeyword = keyword ? searchable.includes(keyword) : true
     const matchDept = dept ? t.department === dept : true
-    return matchName && matchDept
-  })
+    return matchKeyword && matchDept
+  }).sort((a, b) =>
+    a.teacherNumber.localeCompare(b.teacherNumber, 'zh-CN', { numeric: true, sensitivity: 'base' })
+      || a.id - b.id,
+  )
+})
+const totalPages = computed(() => Math.max(1, Math.ceil(filteredTeachers.value.length / pageSize)))
+const paginatedTeachers = computed(() => {
+  const start = (currentPage.value - 1) * pageSize
+  return filteredTeachers.value.slice(start, start + pageSize)
+})
+watch([searchKeyword, selectedDepartment], () => { currentPage.value = 1 })
+watch(totalPages, (pages) => {
+  if (currentPage.value > pages) currentPage.value = pages
 })
 
 /* 打开导师详情弹窗 */
@@ -46,20 +117,12 @@ function closeDetail() {
   selectedTeacher.value = null
 }
 
-/* 弹窗内"选择导师"按钮 — 跳转志愿填报页并传递 teacherId */
-function handleApply(teacherId: number) {
-  selectedTeacher.value = null
-  router.push({
-    path: '/student/first-round/apply',
-    query: { teacherId: String(teacherId) },
-  })
-}
 </script>
 
 <template>
   <div class="page-container">
     <h1 class="page-title">导师列表</h1>
-    <p class="page-description">浏览导师信息并选择导师</p>
+    <p class="page-description">浏览、搜索导师并查看详情。符合条件的队长可在导师详情中为整队填报志愿。</p>
 
     <!-- 搜索 + 筛选 -->
     <div class="toolbar">
@@ -69,7 +132,7 @@ function handleApply(teacherId: number) {
           id="teacher-search"
           v-model="searchKeyword"
           class="search-input"
-          placeholder="按姓名搜索"
+          placeholder="搜索姓名、工号、院系或研究方向"
           clearable
         />
       </div>
@@ -89,7 +152,7 @@ function handleApply(teacherId: number) {
     <!-- 导师卡片列表 -->
     <div v-if="filteredTeachers.length" class="teacher-grid">
       <AppCard
-        v-for="teacher in filteredTeachers"
+        v-for="teacher in paginatedTeachers"
         :key="teacher.id"
         variant="default"
         class="teacher-card"
@@ -105,6 +168,10 @@ function handleApply(teacherId: number) {
 
         <div class="card-body">
           <div class="info-row">
+            <span class="info-key">负责专业</span>
+            <span class="info-val">{{ (teacher.responsibleMajors ?? []).join('、') || '未设置' }}</span>
+          </div>
+          <div class="info-row">
             <span class="info-key">研究方向</span>
             <span class="info-val">{{ teacher.researchArea }}</span>
           </div>
@@ -114,8 +181,8 @@ function handleApply(teacherId: number) {
               <span class="quota-val">{{ teacher.maxQuota }} 人</span>
             </div>
             <div class="quota-item">
-              <span class="quota-key">当前申请人数</span>
-              <span class="quota-val">{{ teacher.currentAdmitted }} 人</span>
+              <span class="quota-key">当前轮次申请人数</span>
+              <span class="quota-val">{{ teacher.applicantCount ?? 0 }} 人</span>
             </div>
           </div>
         </div>
@@ -126,24 +193,36 @@ function handleApply(teacherId: number) {
       </AppCard>
     </div>
 
+    <el-pagination
+      v-if="filteredTeachers.length > pageSize"
+      v-model:current-page="currentPage"
+      :page-size="pageSize"
+      :total="filteredTeachers.length"
+      layout="prev, pager, next, total"
+      background
+      aria-label="导师列表分页"
+    />
+
     <!-- 空状态 -->
-    <p v-else class="empty-text">未找到匹配的导师</p>
+    <p v-if="!filteredTeachers.length" class="empty-text">未找到匹配的导师</p>
 
     <!-- 导师详情弹窗 -->
     <TeacherDetailDialog
       v-if="selectedTeacher"
       :teacher="selectedTeacher"
-      :show-apply-button="true"
-      apply-button-text="选择导师"
+      :show-apply-button="canSubmitFirstRoundTeamPreference && teacherMatchesTeam(selectedTeacher)"
+      :apply-disabled="submittingPreference"
+      apply-button-text="填报队伍志愿"
       @close="closeDetail"
-      @apply="handleApply"
+      @apply="applyFromDetail"
     />
   </div>
 </template>
 
 <style scoped>
 .page-container {
-  max-width: 960px;
+  width: 100%;
+  max-width: none;
 }
 
 .page-title {

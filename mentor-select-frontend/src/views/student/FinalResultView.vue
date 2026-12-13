@@ -71,6 +71,18 @@ const sourceDisplay = computed<SourceDisplay>(() => {
             <span class="info-key">研究方向</span>
             <span class="info-val">{{ teacher.researchArea }}</span>
           </div>
+          <div class="info-item info-item-full">
+            <span class="info-key">联系方式</span>
+            <span class="info-val">{{ teacher.profile || '暂未填写' }}</span>
+          </div>
+          <div class="info-item">
+            <span class="info-key">电话</span>
+            <span class="info-val">{{ teacher.phone || '暂未填写' }}</span>
+          </div>
+          <div class="info-item">
+            <span class="info-key">邮箱</span>
+            <span class="info-val">{{ teacher.email || '暂未填写' }}</span>
+          </div>
         </div>
       </div>
 

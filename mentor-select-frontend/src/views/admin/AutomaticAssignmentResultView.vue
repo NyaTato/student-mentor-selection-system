@@ -158,7 +158,8 @@ function goToManualAssignment() {
 
 <style scoped>
 .page-container {
-  max-width: 1000px;
+  width: 100%;
+  max-width: none;
 }
 
 .page-header {

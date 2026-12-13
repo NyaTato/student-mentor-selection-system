@@ -69,6 +69,7 @@ def jwt_client():
         client = APIClient()
         refresh = RefreshToken.for_user(user)
         refresh["role"] = user.role
+        refresh["auth_version"] = user.auth_token_version
         client.credentials(HTTP_AUTHORIZATION=f"Bearer {refresh.access_token}")
         return client
 

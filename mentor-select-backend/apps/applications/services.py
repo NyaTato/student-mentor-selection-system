@@ -2,7 +2,7 @@
 申请管理业务服务
 
 业务规则依据 PROJECT.md：
-- R1: 学生在每轮申请中只能提交一个申请（DB 唯一约束 uk_year_student_round）
+- R1: 学生每轮最多一条有效申请；终态记录保留为历史
 - R2: 第一轮申请不可删除、不可取消
 - R3-02: 第二轮先到先得，无导师审核，立即占用名额
 - R3-03: 第二轮点击申请立即占用一个名额
@@ -17,10 +17,10 @@
 - BC-04: 导师审核申请时，系统状态必须匹配轮次
 
 并发安全（v2 业务闭环）：
-- 固定锁顺序：**申请行（如存在） -> 学生行 -> teacher_quota 行 -> admission 当前读**
-  实际实现顺序为 学生行 -> 申请行 -> 名额行 -> admission 当前读，
-  全部路径（第一轮修改 / 审核通过 / 审核拒绝 / 第二轮立即录取 / 取消 / 人工分配 /
-  自动分配 / 撤销第一轮录取）遵循同一顺序，避免交叉加锁导致死锁。
+- 涉及学年阶段校验的申请提交、第二轮取消、第一轮撤销、人工分配按
+  **学生行 -> 学年 SystemState 行 -> 申请/名额行 -> admission 当前读** 加锁。
+- 审核和纯名额分配按 **学生行 -> 申请/名额行 -> admission 当前读** 加锁。
+- 阶段变更只锁 SystemState 行，不反向获取学生、申请或名额锁，避免锁顺序环。
 - 计数一律使用 AdmissionService 的「锁定座位不变量」helper，
   在 MySQL REPEATABLE READ 下使用当前读，避免过期快照导致的超卖。
 """
@@ -30,7 +30,7 @@ import time
 
 from django.db import transaction
 
-from apps.applications.models import Application
+from apps.applications.models import Application, ApplicationReviewHistory
 from apps.applications.repositories import ApplicationRepository
 from apps.assignments.services import AdmissionService
 from apps.common.enums import (
@@ -39,6 +39,7 @@ from apps.common.enums import (
     ApplicationStatus,
     SystemStateValue,
     UserRole,
+    UserStatus,
 )
 from apps.common.error_codes import ErrorCode
 from apps.common.exceptions import (
@@ -51,6 +52,7 @@ from apps.common.logger import get_logger, log_business_event
 from apps.common.services import BaseService
 from apps.monitoring.services import MetricsService
 from apps.system.repositories import SystemStateRepository
+from apps.users.models import User
 
 logger = get_logger("applications.services")
 
@@ -62,6 +64,17 @@ class ApplicationService(BaseService):
     # 跨聚合服务：admission 写入与名额锁统一通过 AdmissionService 委托
     _admission_service = AdmissionService()
     _system_state_repo = SystemStateRepository()
+
+    @staticmethod
+    def _reject_team_member_write(application_id: int) -> None:
+        """Individual endpoints must never mutate a team's member projection."""
+        from apps.teams.models import TeamApplicationMember
+
+        if TeamApplicationMember.objects.filter(individual_application_id=application_id).exists():
+            raise BusinessException(
+                "该申请属于队伍志愿，请使用整队操作",
+                code=ErrorCode.CONFLICT,
+            )
 
     # ===== 查询 =====
 
@@ -99,7 +112,7 @@ class ApplicationService(BaseService):
         - BC-01: 第一轮申请要求系统状态 FIRST_ROUND_OPEN
         - BC-01: 第二轮申请要求系统状态 SECOND_ROUND_OPEN
         - BC-02: 第二轮申请前，第一轮申请必须为 REJECTED
-        - BC-03: 同学年同轮次只能有一个申请（DB 约束）
+        - BC-03: 同学年同轮次最多一条有效申请（数据库生成列唯一约束）
         - R8: 第一轮已通过的学生不能提交第二轮申请
         - R3-02: 第二轮先到先得，无导师审核，立即占用名额
         - R3-04: 第二轮名额归零 / 未配置名额时禁止申请
@@ -107,6 +120,10 @@ class ApplicationService(BaseService):
         并发安全：先锁学生行（串行化同一学生的占用），
         第一轮「修改」路径再锁申请行；第二轮录取由 AdmissionService 统一加锁。
         """
+        # ``version`` is an expected version for the existing first-round
+        # application update path. New applications always receive the
+        # server-side model default and never trust a client-supplied value.
+        expected_version = validated_data.pop("version", None)
         academic_year = validated_data["academic_year"]
         teacher = validated_data["teacher"]
         round_value = validated_data["round"]
@@ -126,8 +143,64 @@ class ApplicationService(BaseService):
             # 固定锁顺序第 1 步：锁学生行（串行化该学生的占用判定）
             self._admission_service.lock_student(student_id)
 
+            # Preserve the legacy personal flow but prevent it from bypassing
+            # an active same-year team. Team acceptance/submission takes the
+            # same StudentProfile lock before changing membership.
+            from apps.teams.models import StudentTeam, TeamMembership
+            if TeamMembership.objects.filter(
+                academic_year_id=academic_year_id,
+                student_id=student_id,
+                team__status=StudentTeam.Status.ACTIVE,
+            ).exists():
+                raise BusinessException(
+                    "你已加入该学年的有效队伍，请由队长提交队伍志愿",
+                    code=ErrorCode.CONFLICT,
+                )
+
+            # Serialize application creation with phase transitions. Both paths
+            # lock this year's SystemState row before checking or changing it.
+            state = self._system_state_repo.get_by_academic_year_for_update(
+                academic_year_id
+            )
+            if state is None:
+                raise NotFoundError(
+                    f"学年 {academic_year_id} 未初始化系统状态",
+                )
+
             # 1. 校验系统状态匹配轮次
-            self._validate_system_state_for_submit(academic_year_id, round_value)
+            self._validate_system_state_for_submit(
+                academic_year_id, round_value, state=state
+            )
+
+            # The same user row is locked by batch account status changes.
+            # Rechecking here prevents a hidden/disabled teacher from receiving
+            # a new or modified application, including a direct API request.
+            teacher_user = User.objects.select_for_update().filter(
+                pk=teacher_id,
+                role=UserRole.TEACHER.value,
+                deleted_at__isnull=True,
+            ).first()
+            if teacher_user is None:
+                raise BusinessException(
+                    "导师不存在或已删除，无法提交申请",
+                    code=ErrorCode.TEACHER_NOT_FOUND,
+                )
+            if (
+                teacher_user.status != UserStatus.ACTIVE.value
+                or not teacher_user.is_active
+            ):
+                raise BusinessException(
+                    "导师账号已停用，无法提交申请",
+                    code=ErrorCode.PERMISSION_DENIED,
+                )
+
+            from apps.students.models import StudentProfile
+            from apps.teachers.services import TeacherProfileService
+            student_major = StudentProfile.objects.filter(
+                user_id=student_id,
+            ).values_list("major", flat=True).first()
+            if not TeacherProfileService.is_eligible_for_major(teacher_id, student_major or ""):
+                raise BusinessException("导师未负责该学生所属专业", code=ErrorCode.PERMISSION_DENIED)
 
             # 2. 校验是否已有同轮次申请（加行锁读取，避免并发双写）
             existing = self.repository.get_by_year_student_round_for_update(
@@ -140,20 +213,31 @@ class ApplicationService(BaseService):
                         f"学生在该学年第 {round_value} 轮已有申请，请先取消再重新选择",
                         code=ErrorCode.APPLICATION_DUPLICATE,
                     )
-                # 第一轮已有申请：仅 PENDING 状态允许修改（R1：每轮只能有一条申请）
+                # 第一轮有效申请：仅 PENDING 状态允许改选导师。
                 if existing.status != ApplicationStatus.PENDING.value:
                     raise BusinessException(
                         "第一轮申请已被审核，无法修改",
                         code=ErrorCode.APPLICATION_ALREADY_PROCESSED,
                     )
+                if expected_version is None:
+                    raise BusinessException(
+                        "修改志愿时缺少版本号，请刷新申请后重试",
+                        code=ErrorCode.PARAM_MISSING,
+                    )
                 # 第一轮 PENDING 状态：UPDATE（修改导师，状态保持 PENDING）
-                application = self.repository.update(
-                    existing,
+                application = self.repository.compare_and_swap_update(
+                    existing.id,
+                    expected_version,
                     {
                         "teacher_id": teacher_id,
                         "status": ApplicationStatus.PENDING.value,
                     },
                 )
+                if application is None:
+                    raise BusinessException(
+                        "申请已被其他操作更新，请刷新最新数据后重试",
+                        code=ErrorCode.VERSION_CONFLICT,
+                    )
                 logger.info(
                     "Application updated (round1): id=%s, student=%s, new_teacher=%s",
                     application.id, student_id, teacher_id,
@@ -254,6 +338,118 @@ class ApplicationService(BaseService):
             )
 
     @transaction.atomic
+    def change_review_result(
+        self, application_id: int, target_status: int, operator_user
+    ) -> Application:
+        """Change a reviewed first-round decision during teacher review.
+
+        Only the owning teacher may use this operation. Locks are acquired in
+        the established order: student -> academic-year state -> application
+        -> quota -> current-read admissions. All application, admission and
+        audit writes commit or roll back together.
+        """
+        if operator_user.role != UserRole.TEACHER.value:
+            raise BusinessException("仅申请对应导师可修改审核结果", code=ErrorCode.PERMISSION_DENIED)
+        if target_status not in (
+            ApplicationStatus.APPROVED.value,
+            ApplicationStatus.REJECTED.value,
+        ):
+            raise ValidationError("审核结果只能设置为已录取或已拒绝")
+
+        application = self.repository.get_by_id(application_id)
+        self._validate_owning_teacher(application, operator_user)
+        self._admission_service.lock_student(application.student_id)
+        state = self._system_state_repo.get_by_academic_year_for_update(
+            application.academic_year_id
+        )
+        if state is None:
+            raise NotFoundError(
+                f"学年 {application.academic_year_id} 未初始化系统状态",
+            )
+        application = self.repository.get_by_id_for_update(application_id)
+        if application is None:
+            raise NotFoundError(f"Application (id={application_id}) 不存在")
+
+        if application.auto_approved:
+            raise BusinessException("该申请为系统自动录取，不能由导师更改", code=ErrorCode.PERMISSION_DENIED)
+
+        self._validate_owning_teacher(application, operator_user)
+        self._reject_team_member_write(application.id)
+        if application.round != ApplicationRound.FIRST_ROUND.value:
+            raise BusinessException("仅第一轮申请可修改审核结果", code=ErrorCode.APPLICATION_STATUS_INVALID)
+        self._validate_system_state_for_review(
+            application.academic_year_id,
+            ApplicationRound.FIRST_ROUND.value,
+            state=state,
+        )
+        if application.status not in (
+            ApplicationStatus.APPROVED.value,
+            ApplicationStatus.REJECTED.value,
+        ):
+            raise BusinessException(
+                "该申请尚未审核，请使用审核操作",
+                code=ErrorCode.APPLICATION_STATUS_INVALID,
+            )
+        if application.status == target_status:
+            # Idempotent retry: do not create duplicate admission/history rows.
+            return application
+
+        previous_status = application.status
+        seat = self._admission_service.lock_seat_invariant(
+            application.academic_year_id, application.teacher_id
+        )
+
+        if target_status == ApplicationStatus.APPROVED.value:
+            self._admission_service.assert_seat_available(seat)
+            existing_admission = self._admission_service.repository.get_by_year_student_for_update(
+                application.academic_year_id, application.student_id
+            )
+            if existing_admission is not None:
+                raise BusinessException(
+                    "该学生已有录取或分配记录，不能重复录取",
+                    code=ErrorCode.ADMISSION_EXISTS,
+                )
+            application = self.repository.update(
+                application, {"status": ApplicationStatus.APPROVED.value}
+            )
+            self._admission_service.create_for_application(
+                academic_year_id=application.academic_year_id,
+                student_id=application.student_id,
+                teacher_id=application.teacher_id,
+                source=AdmissionSource.ADMIT_ROUND1.value,
+                application=application,
+            )
+        else:
+            deleted_count = self._admission_service.repository.delete_by_application(
+                application.id,
+                sources=(AdmissionSource.ADMIT_ROUND1.value,),
+            )
+            if deleted_count != 1:
+                raise BusinessException(
+                    "未找到唯一对应的第一轮录取记录，无法安全释放名额",
+                    code=ErrorCode.ADMISSION_NOT_FOUND,
+                )
+            application = self.repository.update(
+                application, {"status": ApplicationStatus.REJECTED.value}
+            )
+
+        self._record_review_history(application, previous_status, target_status, operator_user)
+        logger.info(
+            "Application review result changed: id=%s, from=%s, to=%s, operator=%s",
+            application.id,
+            previous_status,
+            target_status,
+            operator_user.id,
+        )
+        log_business_event(
+            action="CHANGE_REVIEW_RESULT",
+            user_id=operator_user.id,
+            target=f"application:{application.id}",
+            detail=f"{previous_status}->{target_status}",
+        )
+        return application
+
+    @transaction.atomic
     def _transition_status(
         self,
         application_id: int,
@@ -278,6 +474,9 @@ class ApplicationService(BaseService):
 
         # 3. 加锁后重新校验
         self._validate_teacher_ownership(application, operator_user)
+        self._reject_team_member_write(application.id)
+        if application.auto_approved:
+            raise BusinessException("该申请为系统自动录取，不能由导师更改", code=ErrorCode.PERMISSION_DENIED)
 
         if application.status != ApplicationStatus.PENDING.value:
             raise BusinessException(
@@ -290,15 +489,38 @@ class ApplicationService(BaseService):
         )
 
         # 通过 Repository 更新状态（含乐观锁版本递增）
+        previous_status = application.status
         application = self.repository.update(
             application, {"status": target_status}
         )
+        self._record_review_history(application, previous_status, target_status, operator_user)
 
         logger.info(
             "Application %s: id=%s, teacher=%s",
             action_name, application_id, operator_user.id,
         )
         return application
+
+    @staticmethod
+    def _record_review_history(
+        application: Application,
+        from_status: int,
+        to_status: int,
+        operator_user,
+    ) -> None:
+        ApplicationReviewHistory.objects.create(
+            application=application,
+            from_status=from_status,
+            to_status=to_status,
+            operator_user_id=operator_user.id,
+        )
+
+    @staticmethod
+    def _validate_owning_teacher(application: Application, operator_user) -> None:
+        if operator_user.role != UserRole.TEACHER.value:
+            raise BusinessException("仅导师可修改审核结果", code=ErrorCode.PERMISSION_DENIED)
+        if application.teacher_id != operator_user.id:
+            raise BusinessException("只能修改自己收到的申请", code=ErrorCode.PERMISSION_DENIED)
 
     @transaction.atomic
     def batch_approve(self, application_ids: list[int], operator_user) -> list[Application]:
@@ -344,20 +566,31 @@ class ApplicationService(BaseService):
         - 删除行数必须恰好为 1，否则整体回滚
         - 申请置为 REJECTED，使学生重新获得第二轮资格（R5）
 
-        固定锁顺序：学生行 -> 申请行 -> teacher_quota 行 -> admission 当前读。
+        固定锁顺序：学生行 -> 学年状态行 -> 申请行 -> teacher_quota 行 -> admission 当前读。
         """
         # 1. 无锁读取（仅用于取得 student_id 并尽早做归属校验）
         application = self.repository.get_by_id(application_id)
         self._validate_teacher_ownership(application, operator_user)
 
-        # 2. 固定锁顺序：锁学生行 -> 锁申请行
+        # 2. 固定锁顺序：学生行 -> 学年状态行 -> 申请行。
+        # 已通过申请不属于待审核集合；与阶段推进共用状态行锁，避免推进后仍撤销。
         self._admission_service.lock_student(application.student_id)
+        state = self._system_state_repo.get_by_academic_year_for_update(
+            application.academic_year_id
+        )
+        if state is None:
+            raise NotFoundError(
+                f"学年 {application.academic_year_id} 未初始化系统状态",
+            )
         application = self.repository.get_by_id_for_update(application_id)
         if application is None:
             raise NotFoundError(f"Application (id={application_id}) 不存在")
 
         # 3. 加锁后重新校验归属 / 轮次 / 状态 / 阶段
         self._validate_teacher_ownership(application, operator_user)
+        self._reject_team_member_write(application.id)
+        if application.auto_approved:
+            raise BusinessException("该申请为系统自动录取，不能撤销", code=ErrorCode.PERMISSION_DENIED)
 
         if application.round != ApplicationRound.FIRST_ROUND.value:
             raise BusinessException(
@@ -371,7 +604,9 @@ class ApplicationService(BaseService):
             )
 
         self._validate_system_state_for_review(
-            application.academic_year_id, ApplicationRound.FIRST_ROUND.value
+            application.academic_year_id,
+            ApplicationRound.FIRST_ROUND.value,
+            state=state,
         )
 
         # 4. 锁顺序第 3-4 步：teacher_quota 行锁 + admission 当前读
@@ -395,6 +630,12 @@ class ApplicationService(BaseService):
         # 6. 申请置为 REJECTED（重新获得第二轮资格），走 Repository 乐观锁版本递增
         application = self.repository.update(
             application, {"status": ApplicationStatus.REJECTED.value}
+        )
+        self._record_review_history(
+            application,
+            ApplicationStatus.APPROVED.value,
+            ApplicationStatus.REJECTED.value,
+            operator_user,
         )
 
         logger.info(
@@ -422,10 +663,10 @@ class ApplicationService(BaseService):
         return state
 
     def _validate_system_state_for_submit(
-        self, academic_year_id: int, round_value: int
+        self, academic_year_id: int, round_value: int, state=None
     ) -> None:
         """校验提交申请时的系统状态"""
-        state = self._get_system_state(academic_year_id)
+        state = state or self._get_system_state(academic_year_id)
 
         if round_value == ApplicationRound.FIRST_ROUND.value:
             required = SystemStateValue.FIRST_ROUND_OPEN.value
@@ -440,10 +681,10 @@ class ApplicationService(BaseService):
             raise StateTransitionError(msg)
 
     def _validate_system_state_for_review(
-        self, academic_year_id: int, round_value: int
+        self, academic_year_id: int, round_value: int, state=None
     ) -> None:
         """校验审核申请时的系统状态"""
-        state = self._get_system_state(academic_year_id)
+        state = state or self._get_system_state(academic_year_id)
 
         if round_value == ApplicationRound.FIRST_ROUND.value:
             required = SystemStateValue.TEACHER_REVIEW.value
@@ -524,7 +765,7 @@ class ApplicationService(BaseService):
 
     @transaction.atomic
     def cancel_second_round(
-        self, application_id: int, operator_user
+        self, application_id: int, operator_user, expected_version: int
     ) -> Application:
         """R3-06: 学生取消第二轮申请
 
@@ -533,10 +774,11 @@ class ApplicationService(BaseService):
         - 系统状态必须为 SECOND_ROUND_OPEN
         - **只删除与该申请精确关联的录取记录**（恰好释放一个名额），
           绝不按「学生」删除，避免误删人工分配 / 自动分配产生的录取
-        - 删除申请记录（允许学生重新选择其他导师，通过 Repository）
+        - 将申请保留为 CANCELLED 历史并释放名额，之后重新申请创建新记录
         - 操作者必须是申请的学生
 
-        固定锁顺序：学生行 -> 申请行（加锁后重新校验归属与轮次）。
+        固定锁顺序：学生行 -> 学年状态行 -> 申请行；状态锁与阶段变更
+        共用，避免阶段关闭后迟到的取消请求仍提交。
         """
         application = self.repository.get_by_id(application_id)
 
@@ -559,8 +801,21 @@ class ApplicationService(BaseService):
                 code=ErrorCode.APPLICATION_LIMIT_EXCEEDED,
             )
 
-        # 固定锁顺序：学生行 -> 申请行
+        if expected_version is None:
+            raise BusinessException(
+                "取消申请时缺少版本号，请刷新申请后重试",
+                code=ErrorCode.PARAM_MISSING,
+            )
+
+        # 与申请提交使用相同锁顺序，并与阶段变更串行化。
         self._admission_service.lock_student(application.student_id)
+        state = self._system_state_repo.get_by_academic_year_for_update(
+            application.academic_year_id
+        )
+        if state is None:
+            raise NotFoundError(
+                f"学年 {application.academic_year_id} 未初始化系统状态",
+            )
         application = self.repository.get_by_id_for_update(application_id)
         if application is None:
             raise NotFoundError(f"Application (id={application_id}) 不存在")
@@ -578,15 +833,33 @@ class ApplicationService(BaseService):
             )
 
         # 校验系统状态
+        self._reject_team_member_write(application.id)
         self._validate_system_state_for_submit(
-            application.academic_year_id, ApplicationRound.SECOND_ROUND.value
+            application.academic_year_id,
+            ApplicationRound.SECOND_ROUND.value,
+            state=state,
         )
+
+        # A SQL compare-and-swap is required even though the row is locked:
+        # it detects clients acting on stale application snapshots. The
+        # increment, admission release, and terminal status share this
+        # transaction, so no intermediate version is externally visible.
+        if not self.repository.bump_version_if_matches(
+            application.id, expected_version
+        ):
+            raise BusinessException(
+                "申请已被其他操作更新，请刷新最新数据后重试",
+                code=ErrorCode.VERSION_CONFLICT,
+            )
 
         # R3-07: 只删除与该申请精确关联的第二轮录取记录（释放恰好一个名额）
         self._admission_service.delete_for_application(application)
 
-        # 通过 Repository 删除申请记录（允许学生重新选择）
-        self.repository.hard_delete(application)
+        # Keep the cancelled row as immutable history. ``active_slot`` becomes
+        # NULL for this status, so a subsequent submission creates a new row.
+        application.version += 1
+        application.status = ApplicationStatus.CANCELLED.value
+        application.save(update_fields=("status", "version", "updated_at"))
         logger.info(
             "Application cancelled (round2): id=%s, student=%s",
             application_id, operator_user.id,

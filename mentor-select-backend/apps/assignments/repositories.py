@@ -133,10 +133,12 @@ class AdmissionRepository(BaseRepository):
         必须在 transaction.atomic 内调用。
         """
         rows = list(
-            self.model.objects.select_for_update().filter(
+            self.model.objects.select_for_update()
+            .filter(
                 teacher_id=teacher_id,
                 academic_year_id=academic_year_id,
             )
+            .values_list("pk", flat=True)
         )
         return len(rows)
 
@@ -162,10 +164,13 @@ class AdmissionRepository(BaseRepository):
         """
         if for_update:
             counts: dict[int, int] = {}
-            for row in self.model.objects.select_for_update().filter(
-                academic_year_id=academic_year_id
-            ):
-                counts[row.teacher_id] = counts.get(row.teacher_id, 0) + 1
+            teacher_ids = (
+                self.model.objects.select_for_update()
+                .filter(academic_year_id=academic_year_id)
+                .values_list("teacher_id", flat=True)
+            )
+            for teacher_id in teacher_ids:
+                counts[teacher_id] = counts.get(teacher_id, 0) + 1
             return counts
 
         qs = (

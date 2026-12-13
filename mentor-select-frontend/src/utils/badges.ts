@@ -3,6 +3,7 @@ import {
   AssignmentSource,
   ImportTaskStatus,
   ImportRowStatus,
+  ImportTaskRole,
   AutoAssignmentStatus,
   StateTransitionType,
   UserRole,
@@ -59,6 +60,8 @@ export function getImportTaskStatusBadge(status: ImportTaskStatus): BadgeConfig 
       return { variant: 'warning', label: '部分完成' }
     case ImportTaskStatus.FAILED:
       return { variant: 'error', label: '失败' }
+    case ImportTaskStatus.CANCELLED:
+      return { variant: 'default', label: '已取消' }
     default:
       return { variant: 'default', label: '未知' }
   }
@@ -97,7 +100,8 @@ export function getStateTransitionTypeBadge(type: StateTransitionType): BadgeCon
 }
 
 /* 用户角色 → 中文标签 */
-export function getRoleLabel(role: UserRole): string {
+export function getRoleLabel(role: UserRole | ImportTaskRole): string {
+  if (role === ImportTaskRole.COMBINED) return '学生与导师'
   switch (role) {
     case UserRole.STUDENT:
       return '学生'
@@ -112,7 +116,7 @@ export function getRoleLabel(role: UserRole): string {
 
 /* 导入行状态 → 徽章配置 */
 export function getImportRowStatusBadge(status: ImportRowStatus): BadgeConfig {
-  return status === ImportRowStatus.SUCCESS
-    ? { variant: 'success', label: '成功' }
-    : { variant: 'error', label: '失败' }
+  if (status === ImportRowStatus.SUCCESS) return { variant: 'success', label: '成功' }
+  if (status === ImportRowStatus.PARTIAL) return { variant: 'warning', label: '部分成功' }
+  return { variant: 'error', label: '失败' }
 }

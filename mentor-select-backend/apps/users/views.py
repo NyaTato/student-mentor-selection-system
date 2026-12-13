@@ -7,6 +7,8 @@ from drf_spectacular.utils import extend_schema, extend_schema_view
 from rest_framework.views import APIView
 
 from apps.common.permissions import IsAdmin, IsAuthenticated
+from apps.common.enums import UserRole
+from apps.common.error_codes import ErrorCode as AppErrorCode
 from apps.common.response import ApiResponse
 from apps.common.viewsets import BaseApiResponseViewSet
 from apps.users.serializers import (
@@ -53,7 +55,7 @@ class LoginView(APIView):
 class LogoutView(APIView):
     """退出视图
 
-    需要认证，将 refresh token 加入黑名单。
+    需要认证，将 refresh token 加入黑名单并撤销该用户全部 JWT 会话。
     """
 
     permission_classes = [IsAuthenticated]
@@ -66,7 +68,7 @@ class LogoutView(APIView):
     )
     def post(self, request, *args, **kwargs):
         refresh_token = request.data.get("refresh")
-        auth_service.logout(refresh_token)
+        auth_service.logout(refresh_token, expected_user_id=request.user.id)
         return ApiResponse.success(message="退出成功")
 
 
@@ -131,6 +133,18 @@ class ChangePasswordView(APIView):
         responses={200: dict},
     )
     def post(self, request, *args, **kwargs):
+        if request.user.role == UserRole.STUDENT.value:
+            return ApiResponse.error(
+                code=AppErrorCode.PERMISSION_DENIED,
+                message="学生账号密码由管理员统一管理，请联系管理员",
+                http_status_code=403,
+            )
+        if request.user.role not in (UserRole.TEACHER.value, UserRole.ADMIN.value):
+            return ApiResponse.error(
+                code=AppErrorCode.PERMISSION_DENIED,
+                message="当前角色无权修改密码",
+                http_status_code=403,
+            )
         serializer = ChangePasswordSerializer(data=request.data)
         serializer.is_valid(raise_exception=True)
         user_service.change_password(

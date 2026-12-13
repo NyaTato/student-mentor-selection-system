@@ -22,6 +22,7 @@ from apps.monitoring.decorators import track_time
 
 from apps.common.cache_keys import lock_state_auto_transition
 from apps.common.enums import StateTransitionType, SystemStateValue
+from apps.common.exceptions import StateTransitionError
 from apps.common.logger import get_logger
 from apps.common.lock import DistributedLock, LockAcquisitionError
 from apps.system.repositories import (
@@ -127,6 +128,11 @@ def check_and_progress_state(self):
                 academic_year_id, state.current_state, scheduled_at,
             )
 
+        except StateTransitionError as exc:
+            logger.info(
+                "Auto state transition deferred: year=%s, reason=%s",
+                academic_year_id, exc,
+            )
         except Exception as exc:
             logger.error(
                 "Auto state progress failed: year=%s, error=%s",

@@ -73,7 +73,7 @@ async function handleCancel() {
   const result = await studentStore.cancelSecondRoundApplication()
   if (result.success) {
     ElMessage.success(result.message)
-  } else {
+  } else if (!result.conflict) {
     ElMessage.warning(result.message)
   }
 }
@@ -85,7 +85,7 @@ async function handleCancel() {
     <p class="page-description">查看第二轮申请状态</p>
 
     <!-- 有申请：展示申请详情 -->
-    <AppCard v-if="application && teacher" variant="default">
+    <AppCard v-if="application && teacher" class="student-application-card" variant="default">
       <!-- 状态行 -->
       <div class="status-row">
         <span class="row-label">当前状态</span>
@@ -292,9 +292,45 @@ async function handleCancel() {
 
 /* 响应式：窄屏单列 */
 @media (max-width: 600px) {
+  .page-description {
+    margin-bottom: 12px;
+  }
+
+  :deep(.student-application-card.card-default) {
+    padding: 14px;
+  }
+
+  .status-row {
+    padding-bottom: 10px;
+    margin-bottom: 12px;
+  }
+
+  .info-block {
+    margin-bottom: 12px;
+  }
+
+  .teacher-name {
+    margin-bottom: 10px;
+  }
+
   .info-grid,
   .time-grid {
     grid-template-columns: 1fr;
+    gap: 10px;
+  }
+
+  .time-grid {
+    padding-top: 12px;
+    margin-bottom: 12px;
+  }
+
+  .actions {
+    gap: 8px;
+    padding-top: 12px;
+  }
+
+  .alert {
+    margin-bottom: 12px;
   }
 }
 </style>

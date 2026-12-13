@@ -53,9 +53,9 @@ class AdminDB:
 
     @staticmethod
     def delete(admin_id: int) -> int:
-        """软删除管理员档案（保留历史外键关系），返回受影响行数"""
+        """物理删除管理员档案。"""
         instance = AdminDB.get_by_id(admin_id)
         if instance is None:
             return 0
-        BaseRepository(AdminProfile).soft_delete(instance)
+        BaseRepository(AdminProfile).hard_delete(instance)
         return 1

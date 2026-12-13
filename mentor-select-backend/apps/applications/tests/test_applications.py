@@ -19,14 +19,14 @@ from apps.common.exceptions import (
     StateTransitionError,
 )
 from apps.system.models import SystemState
-from apps.teachers.models import TeacherProfile, TeacherQuota
+from apps.teachers.models import Major, TeacherProfile, TeacherQuota
 from apps.users.models import User
 
 
 def _make_quota(academic_year, teacher_profile, max_quota):
     """为导师配置本学年名额
 
-    业务契约（Task 02 有意变更）：**未配置名额 = 不允许录取/占位**。
+    业务契约：**未配置名额 = 不允许录取/占位**。
     只有真正会发生「录取 / 占用名额」的用例才需要调用本 helper；
     未配置名额的拒绝行为由 test_v2_business.py 的两个 _without_quota 用例覆盖。
     """
@@ -58,20 +58,33 @@ class TestApplicationModel:
     def test_unique_year_student_round(
         self, academic_year, student_profile, teacher_profile
     ):
-        """同学年同学生同轮次唯一"""
+        """历史终态可并存，但同轮有效申请唯一。"""
+        Application.objects.create(
+            academic_year=academic_year,
+            student=student_profile,
+            teacher=teacher_profile,
+            round=ApplicationRound.FIRST_ROUND.value,
+            status=ApplicationStatus.CANCELLED.value,
+        )
         Application.objects.create(
             academic_year=academic_year,
             student=student_profile,
             teacher=teacher_profile,
             round=ApplicationRound.FIRST_ROUND.value,
         )
-        with pytest.raises(Exception):  # IntegrityError
-            Application.objects.create(
-                academic_year=academic_year,
-                student=student_profile,
-                teacher=teacher_profile,
-                round=ApplicationRound.FIRST_ROUND.value,
-            )
+        from django.db import IntegrityError, transaction
+        with pytest.raises(IntegrityError):
+            with transaction.atomic():
+                Application.objects.create(
+                    academic_year=academic_year,
+                    student=student_profile,
+                    teacher=teacher_profile,
+                    round=ApplicationRound.FIRST_ROUND.value,
+                )
+        assert Application.objects.filter(
+            academic_year=academic_year, student=student_profile,
+            round=ApplicationRound.FIRST_ROUND.value,
+        ).count() == 2
 
     def test_str_representation(
         self, academic_year, student_profile, teacher_profile
@@ -146,6 +159,8 @@ class TestApplicationServiceSubmit:
             name="导师二",
             college="计算机学院",
         )
+        major = Major.objects.get(normalized_name="计算机科学与技术")
+        other_teacher.majors.add(major)
 
         self._init_state(academic_year, SystemStateValue.FIRST_ROUND_OPEN.value)
         service = ApplicationService()
@@ -161,6 +176,7 @@ class TestApplicationServiceSubmit:
             "student": student_profile,
             "teacher": other_teacher,
             "round": ApplicationRound.FIRST_ROUND.value,
+            "version": first.version,
         })
 
         rows = Application.objects.filter(
@@ -172,15 +188,12 @@ class TestApplicationServiceSubmit:
         assert updated.id == first.id  # 复用同一申请行
         assert rows.first().teacher_id == other_teacher.user_id  # 导师已更新
         assert updated.status == ApplicationStatus.PENDING.value
+        assert updated.version == first.version + 1
 
-    def test_submit_first_round_after_rejected_is_denied(
+    def test_submit_first_round_after_rejected_creates_new_history_row(
         self, academic_year, student_profile, teacher_profile
     ):
-        """已审核（REJECTED）的第一轮申请不可再修改
-
-        只有 PENDING 才允许改选导师；已处理申请再提交必须被拒绝，
-        且不得改动任何行。
-        """
+        """拒绝记录保留为历史，重提创建独立申请。"""
         self._init_state(academic_year, SystemStateValue.FIRST_ROUND_OPEN.value)
         service = ApplicationService()
         first = service.create({
@@ -192,22 +205,22 @@ class TestApplicationServiceSubmit:
         first.status = ApplicationStatus.REJECTED.value
         first.save(update_fields=["status"])
 
-        with pytest.raises(BusinessException) as exc:
-            service.create({
-                "academic_year": academic_year,
-                "student": student_profile,
-                "teacher": teacher_profile,
-                "round": ApplicationRound.FIRST_ROUND.value,
-            })
-        assert "已被审核" in str(exc.value.detail)
+        resubmitted = service.create({
+            "academic_year": academic_year,
+            "student": student_profile,
+            "teacher": teacher_profile,
+            "round": ApplicationRound.FIRST_ROUND.value,
+        })
 
         rows = Application.objects.filter(
             academic_year=academic_year,
             student=student_profile,
             round=ApplicationRound.FIRST_ROUND.value,
         )
-        assert rows.count() == 1
-        assert rows.first().status == ApplicationStatus.REJECTED.value
+        assert rows.count() == 2
+        assert rows.get(pk=first.pk).status == ApplicationStatus.REJECTED.value
+        assert resubmitted.pk != first.pk
+        assert rows.get(pk=resubmitted.pk).status == ApplicationStatus.PENDING.value
 
     def test_submit_second_round_without_first(
         self, academic_year, student_profile, teacher_profile
@@ -259,6 +272,13 @@ class TestApplicationServiceSubmit:
         """第一轮被拒绝后，可以提交第二轮"""
         self._init_state(academic_year, SystemStateValue.FIRST_ROUND_OPEN.value)
         service = ApplicationService()
+        historical_cancelled = Application.objects.create(
+            academic_year=academic_year,
+            student=student_profile,
+            teacher=teacher_profile,
+            round=ApplicationRound.FIRST_ROUND.value,
+            status=ApplicationStatus.CANCELLED.value,
+        )
         # 提交第一轮
         app = service.create({
             "academic_year": academic_year,
@@ -269,6 +289,10 @@ class TestApplicationServiceSubmit:
         # 直接修改状态为已拒绝
         app.status = ApplicationStatus.REJECTED.value
         app.save(update_fields=["status"])
+
+        assert service.repository.get_first_round_status(
+            student_profile.pk, academic_year.pk,
+        ) == ApplicationStatus.REJECTED.value
 
         # 切换到第二轮状态
         state = SystemState.objects.get(academic_year_id=academic_year.id)
@@ -287,6 +311,81 @@ class TestApplicationServiceSubmit:
         })
         assert app2.id is not None
         assert app2.round == ApplicationRound.SECOND_ROUND.value
+        historical_cancelled.refresh_from_db()
+        assert historical_cancelled.status == ApplicationStatus.CANCELLED.value
+
+    def test_cancelled_second_round_keeps_history_and_allows_new_application(
+        self, academic_year, student_profile, teacher_profile
+    ):
+        self._init_state(academic_year, SystemStateValue.FIRST_ROUND_OPEN.value)
+        rejected = Application.objects.create(
+            academic_year=academic_year, student=student_profile,
+            teacher=teacher_profile, round=ApplicationRound.FIRST_ROUND.value,
+            status=ApplicationStatus.REJECTED.value,
+        )
+        state = SystemState.objects.get(academic_year=academic_year)
+        state.current_state = SystemStateValue.SECOND_ROUND_OPEN.value
+        state.save(update_fields=("current_state",))
+        _make_quota(academic_year, teacher_profile, max_quota=1)
+        service = ApplicationService()
+        first = service.create({
+            "academic_year": academic_year, "student": student_profile,
+            "teacher": teacher_profile, "round": ApplicationRound.SECOND_ROUND.value,
+        })
+
+        cancelled = service.cancel_second_round(
+            first.pk, student_profile.user, expected_version=first.version,
+        )
+        assert cancelled.pk == first.pk
+        assert cancelled.status == ApplicationStatus.CANCELLED.value
+        assert Application.objects.get(pk=first.pk).status == ApplicationStatus.CANCELLED.value
+
+        second = service.create({
+            "academic_year": academic_year, "student": student_profile,
+            "teacher": teacher_profile, "round": ApplicationRound.SECOND_ROUND.value,
+        })
+        assert second.pk != first.pk
+        assert Application.objects.get(pk=first.pk).status == ApplicationStatus.CANCELLED.value
+        assert Application.objects.get(pk=rejected.pk).status == ApplicationStatus.REJECTED.value
+        assert Application.objects.filter(
+            academic_year=academic_year, student=student_profile,
+            round=ApplicationRound.SECOND_ROUND.value,
+            status__in=(ApplicationStatus.PENDING.value, ApplicationStatus.APPROVED.value),
+        ).count() == 1
+
+    def test_second_round_failure_rolls_back_application_and_admission(
+        self, academic_year, student_profile, teacher_profile, monkeypatch
+    ):
+        self._init_state(academic_year, SystemStateValue.FIRST_ROUND_OPEN.value)
+        Application.objects.create(
+            academic_year=academic_year, student=student_profile,
+            teacher=teacher_profile, round=ApplicationRound.FIRST_ROUND.value,
+            status=ApplicationStatus.REJECTED.value,
+        )
+        state = SystemState.objects.get(academic_year=academic_year)
+        state.current_state = SystemStateValue.SECOND_ROUND_OPEN.value
+        state.save(update_fields=("current_state",))
+        _make_quota(academic_year, teacher_profile, max_quota=1)
+        service = ApplicationService()
+
+        def fail_admission(**kwargs):
+            raise RuntimeError("synthetic admission write failure")
+
+        monkeypatch.setattr(service._admission_service, "create_for_application", fail_admission)
+        with pytest.raises(RuntimeError, match="synthetic admission write failure"):
+            service.create({
+                "academic_year": academic_year, "student": student_profile,
+                "teacher": teacher_profile, "round": ApplicationRound.SECOND_ROUND.value,
+            })
+
+        from apps.assignments.models import Admission
+        assert not Application.objects.filter(
+            academic_year=academic_year, student=student_profile,
+            round=ApplicationRound.SECOND_ROUND.value,
+        ).exists()
+        assert not Admission.objects.filter(
+            academic_year=academic_year, student=student_profile,
+        ).exists()
 
 
 @pytest.mark.django_db
@@ -407,7 +506,7 @@ class TestApplicationServiceReview:
             user=user2,
             student_number="20240002",
             name="学生二",
-            major="计算机",
+            major=student_profile.major,
             class_name="计科2402",
         )
         app1 = self._create_pending_app(

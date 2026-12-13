@@ -127,7 +127,7 @@ const sortedYears = () =>
 
     <!-- 新增学年弹窗 -->
     <Teleport to="body">
-      <div v-if="createModalVisible" class="dialog-overlay" @click="closeCreateModal">
+      <div v-if="createModalVisible" class="dialog-overlay">
         <div class="dialog-content" @click.stop>
           <div class="dialog-header">
             <h2 class="dialog-title">新增学年</h2>
@@ -157,7 +157,8 @@ const sortedYears = () =>
 
 <style scoped>
 .page-container {
-  max-width: 1200px;
+  width: 100%;
+  max-width: none;
 }
 
 .page-header {
@@ -183,7 +184,7 @@ const sortedYears = () =>
 
 .year-grid {
   display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(360px, 1fr));
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 560px), 1fr));
   gap: var(--spacing-md);
 }
 

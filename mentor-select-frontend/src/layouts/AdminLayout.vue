@@ -1,6 +1,4 @@
 <script setup lang="ts">
-import { computed } from 'vue'
-import { useRoute } from 'vue-router'
 import {
   Bell,
   Calendar,
@@ -20,35 +18,31 @@ import {
 import { useAuthStore } from '@/stores/auth'
 import BaseLayout from './BaseLayout.vue'
 import NavItem from '@/components/base/NavItem.vue'
-import NavBrand from '@/components/base/NavBrand.vue'
+import SchoolBrand from '@/components/base/SchoolBrand.vue'
+import UserIdentityChip from '@/components/base/UserIdentityChip.vue'
 import NavGroupLabel from '@/components/base/NavGroupLabel.vue'
 import NavDivider from '@/components/base/NavDivider.vue'
 import NavLogout from '@/components/base/NavLogout.vue'
 import AcademicYearSelector from '@/components/base/AcademicYearSelector.vue'
 
-const route = useRoute()
 const authStore = useAuthStore()
-
-/* Stripe 主题切换 — 进入 Dashboard 时切换为浅色 Stripe 体系 */
-const isStripePage = computed(() => route.path === '/admin/dashboard')
 </script>
 
 <template>
-  <div :class="{ 'stripe-theme': isStripePage }">
-    <BaseLayout>
+  <BaseLayout>
       <template #header>
-        <AcademicYearSelector variant="selector" />
+        <div class="header-context">
+          <AcademicYearSelector variant="selector" />
+          <UserIdentityChip :name="authStore.user?.name ?? ''" :role="authStore.user?.role ?? ''" />
+        </div>
       </template>
       <template #sidebar>
-        <NavBrand
-          :name="authStore.user?.name ?? '管理员'"
-          subtitle="管理员"
-          :icon="UserFilled"
-        />
+        <SchoolBrand />
         <NavItem to="/admin/dashboard" label="统计分析" :icon="DataAnalysis" />
         <NavGroupLabel label="用户管理" />
         <NavItem to="/admin/students" label="学生管理" :icon="Reading" />
         <NavItem to="/admin/teachers" label="导师管理" :icon="UserFilled" />
+        <NavItem to="/admin/teams" label="队伍管理" :icon="Link" />
         <NavItem to="/admin/administrators" label="管理员管理" :icon="Setting" />
 
         <NavGroupLabel label="系统管理" />
@@ -71,6 +65,5 @@ const isStripePage = computed(() => route.path === '/admin/dashboard')
       </template>
 
       <RouterView />
-    </BaseLayout>
-  </div>
+  </BaseLayout>
 </template>

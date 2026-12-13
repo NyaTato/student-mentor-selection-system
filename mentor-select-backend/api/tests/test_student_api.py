@@ -3,6 +3,11 @@
 fixtures 由 api/tests/conftest.py 自动发现（不再 import-star 覆盖根 fixtures）。
 """
 import pytest
+from django.utils import timezone
+
+from apps.common.enums import UserRole, UserStatus
+from apps.students.models import StudentProfile
+from apps.users.models import User
 
 
 @pytest.mark.django_db
@@ -112,6 +117,74 @@ def test_create_student_duplicate_student_number(api_client):
     )
     assert response.status_code == 400
     assert response.json()["code"] == 1004
+
+
+@pytest.mark.django_db
+def test_create_student_rejects_username_reserved_by_soft_deleted_user(api_client):
+    """A soft-deleted username remains reserved by the database unique index."""
+    User.all_objects.create(
+        username="deletedstudent",
+        password="!",
+        role=UserRole.STUDENT,
+        status=UserStatus.ACTIVE,
+        is_active=True,
+        deleted_at=timezone.now(),
+    )
+
+    response = api_client.post(
+        "/api/v2/students/create",
+        {
+            "username": "deletedstudent",
+            "password": "ValidPass123",
+            "student_number": "S20249991",
+            "name": "测试学生",
+            "major": "计算机",
+            "class_name": "计科2401",
+        },
+        format="json",
+    )
+
+    assert response.status_code == 400
+    assert response.json()["code"] == 1004
+    assert "用户名" in response.json()["message"]
+    assert not StudentProfile.all_objects.filter(student_number="S20249991").exists()
+
+
+@pytest.mark.django_db
+def test_create_student_rejects_student_number_reserved_by_soft_deleted_profile(api_client):
+    user = User.all_objects.create(
+        username="deletedprofileuser",
+        password="!",
+        role=UserRole.STUDENT,
+        status=UserStatus.ACTIVE,
+        is_active=True,
+    )
+    StudentProfile.all_objects.create(
+        user=user,
+        student_number="S20249992",
+        name="已删除档案",
+        major="计算机",
+        class_name="计科2401",
+        deleted_at=timezone.now(),
+    )
+
+    response = api_client.post(
+        "/api/v2/students/create",
+        {
+            "username": "newstudentprofile",
+            "password": "ValidPass123",
+            "student_number": "S20249992",
+            "name": "新学生",
+            "major": "计算机",
+            "class_name": "计科2402",
+        },
+        format="json",
+    )
+
+    assert response.status_code == 400
+    assert response.json()["code"] == 1004
+    assert "学号" in response.json()["message"]
+    assert not User.all_objects.filter(username="newstudentprofile").exists()
 
 
 @pytest.mark.django_db
@@ -286,6 +359,36 @@ def test_delete_student(api_client):
     response = api_client.delete(f"/api/v2/students/{student_id}/delete")
     assert response.status_code == 200
     assert response.json()["code"] == 0
+    assert not StudentProfile.all_objects.filter(pk=student_id).exists()
+    assert not User.all_objects.filter(username="delstu").exists()
     # 查询应 404
     get_resp = api_client.get(f"/api/v2/students/{student_id}")
     assert get_resp.status_code == 404
+
+
+@pytest.mark.django_db
+def test_delete_student_with_application_is_rejected_and_preserves_history(
+    api_client, api_student_user, api_student_profile, api_teacher_user,
+    api_teacher_profile,
+):
+    from apps.academic_year.models import AcademicYear
+    from apps.applications.models import Application
+    from apps.common.enums import ApplicationRound, ApplicationStatus
+
+    year = AcademicYear.objects.create(name="2091-2092", start_year=2091, end_year=2092)
+    application = Application.objects.create(
+        academic_year=year,
+        student=api_student_profile,
+        teacher=api_teacher_profile,
+        round=ApplicationRound.FIRST_ROUND.value,
+        status=ApplicationStatus.PENDING.value,
+    )
+
+    response = api_client.delete(
+        f"/api/v2/students/{api_student_profile.pk}/delete"
+    )
+
+    assert response.status_code == 409
+    assert StudentProfile.all_objects.filter(pk=api_student_profile.pk).exists()
+    assert User.all_objects.filter(pk=api_student_user.pk).exists()
+    assert Application.objects.filter(pk=application.pk).exists()

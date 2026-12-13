@@ -73,6 +73,9 @@ class StudentProfileViewSet(BaseApiResponseViewSet):
                     admissions__academic_year_id=academic_year_id,
                 )
             ).distinct()
+        elif role != UserRole.ADMIN.value:
+            # 未知/无效角色不能继承未过滤的全量档案 queryset。
+            return queryset.none()
         # 管理员看全部
 
         keyword = data.get("keyword")

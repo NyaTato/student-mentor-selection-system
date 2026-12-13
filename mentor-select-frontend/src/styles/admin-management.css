@@ -1,0 +1,771 @@
+/* Shared visual system for the three admin account directories. */
+.management-page {
+  --management-action-label-inset: 8px;
+  width: 100%;
+  max-width: none;
+  min-width: 0;
+  margin: 0 auto;
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+}
+
+.management-heading {
+  display: flex;
+  align-items: flex-end;
+  justify-content: space-between;
+  gap: 20px;
+  min-width: 0;
+}
+
+.management-heading-copy {
+  min-width: 0;
+}
+
+.management-kicker {
+  margin-bottom: 5px;
+  color: var(--color-primary);
+  font-size: 12px;
+  font-weight: 600;
+  letter-spacing: 0.035em;
+}
+
+.management-title {
+  color: var(--color-ink);
+  font-size: 25px;
+  font-weight: 650;
+  line-height: 1.3;
+  letter-spacing: -0.025em;
+}
+
+.management-description {
+  margin-top: 5px;
+  color: var(--color-ink-muted);
+  font-size: 13px;
+  line-height: 1.5;
+}
+
+.management-summary {
+  display: inline-flex;
+  flex: 0 0 auto;
+  align-items: center;
+  gap: 7px;
+  min-height: 34px;
+  padding: 6px 10px;
+  color: var(--color-ink-muted);
+  background: var(--color-surface-1);
+  border: 1px solid var(--color-hairline);
+  border-radius: 9px;
+  font-size: 12px;
+  white-space: nowrap;
+}
+
+.management-summary-count {
+  color: var(--color-ink);
+  font-size: 14px;
+  font-variant-numeric: tabular-nums;
+}
+
+.management-summary-divider {
+  width: 1px;
+  height: 14px;
+  background: var(--color-hairline-strong);
+}
+
+.management-summary-total {
+  color: var(--color-ink-subtle);
+}
+
+.management-toolbar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  min-width: 0;
+  padding: 11px 12px;
+  background: var(--color-card);
+  border: 1px solid var(--color-hairline);
+  border-radius: 12px;
+  box-shadow: var(--shadow-sm);
+}
+
+.management-toolbar-filters,
+.management-toolbar-actions {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  min-width: 0;
+}
+
+.management-toolbar-filters {
+  flex: 1 1 auto;
+}
+
+.management-toolbar-actions {
+  flex: 0 0 auto;
+  flex-wrap: wrap;
+}
+
+.bulk-selection-count {
+  color: var(--color-ink-muted);
+  font-size: 12px;
+  white-space: nowrap;
+}
+
+.management-search {
+  width: min(360px, 100%);
+  min-width: 220px;
+}
+
+.management-select {
+  width: 200px;
+  flex: 0 1 200px;
+}
+
+.management-toolbar .el-input__wrapper,
+.management-toolbar .el-select__wrapper {
+  min-height: 36px;
+  border-radius: 8px;
+  box-shadow: 0 0 0 1px var(--color-hairline) inset;
+}
+
+.management-toolbar .el-input__wrapper:hover,
+.management-toolbar .el-select__wrapper:hover {
+  box-shadow: 0 0 0 1px var(--color-hairline-strong) inset;
+}
+
+.management-toolbar .el-input__wrapper.is-focus,
+.management-toolbar .el-select__wrapper.is-focused {
+  box-shadow: 0 0 0 1px var(--color-primary) inset;
+}
+
+.management-toolbar-actions .btn {
+  min-height: 36px;
+  padding: 0 13px;
+  border-radius: 8px;
+}
+
+.management-toolbar-actions .btn-secondary {
+  border: 1px solid var(--color-hairline-strong);
+}
+
+.management-table-section {
+  min-width: 0;
+}
+
+.management-page .management-table-card.card {
+  overflow: visible;
+  padding: 8px 14px;
+  background: var(--color-card);
+  border: 1px solid var(--color-hairline);
+  border-radius: 12px;
+  box-shadow: var(--shadow-sm);
+}
+
+.management-table-wrap {
+  width: 100%;
+  min-width: 0;
+  overflow-x: auto;
+}
+
+.management-table {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+}
+
+.management-table-header,
+.management-table-row {
+  display: grid;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+
+.management-student-table .management-table-header,
+.management-student-table .management-table-row {
+  grid-template-columns: 28px minmax(88px, 0.95fr) minmax(58px, 0.7fr) minmax(82px, 0.9fr) minmax(132px, 1.35fr) minmax(68px, 0.75fr) minmax(52px, 0.55fr) minmax(48px, 0.5fr) minmax(128px, 1.25fr);
+}
+
+.management-student-table .col-grade {
+  min-width: 0;
+  overflow: visible;
+  white-space: normal;
+  text-overflow: clip;
+}
+
+.management-student-table .col-grade .management-cell-value {
+  display: block;
+  overflow: visible;
+  white-space: normal;
+  overflow-wrap: anywhere;
+  -webkit-line-clamp: unset;
+}
+
+.management-teacher-table .management-table-header,
+.management-teacher-table .management-table-row {
+  grid-template-columns: 28px minmax(64px, 0.8fr) minmax(50px, 0.65fr) minmax(64px, 0.9fr) minmax(38px, 0.55fr) minmax(88px, 1.3fr) minmax(40px, 0.55fr) minmax(40px, 0.55fr) minmax(40px, 0.55fr) minmax(212px, 2fr);
+}
+
+.management-admin-table .management-table-header,
+.management-admin-table .management-table-row {
+  grid-template-columns: minmax(128px, 1fr) minmax(110px, 0.85fr) minmax(140px, 1.05fr) minmax(140px, 1.05fr) minmax(74px, 0.55fr) minmax(180px, 1.25fr);
+}
+
+.management-table-header {
+  min-height: 39px;
+  padding: 0 8px;
+  color: var(--color-ink-subtle);
+  background: var(--color-surface-2);
+  border-bottom: 1px solid var(--color-hairline);
+  font-size: 11px;
+  font-weight: 600;
+  letter-spacing: 0.035em;
+}
+
+/* The label and each row's first button share the same text-start inset. */
+.management-table-header .col-action {
+  position: sticky;
+  right: 0;
+  z-index: 2;
+  padding-inline-start: var(--management-action-label-inset);
+  text-align: start;
+  background: var(--color-surface-2);
+  box-shadow: -8px 0 12px rgb(15 23 42 / 4%);
+}
+
+.management-table-row {
+  min-height: 53px;
+  padding: 8px;
+  color: var(--color-ink-muted);
+  border-bottom: 1px solid var(--color-hairline);
+  font-size: 13px;
+  transition: background-color 0.14s ease;
+}
+
+.management-table-row:hover {
+  background: #f8fbff;
+}
+
+.management-table-row:last-child {
+  border-bottom: 0;
+}
+
+.management-page .management-table-row > div {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.management-cell-value {
+  display: block;
+  width: 100%;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.management-page .management-table-row .col-name {
+  color: var(--color-ink);
+  font-weight: 600;
+}
+
+.management-page .management-table-row .col-id,
+.management-page .management-table-row .col-username {
+  color: #475569;
+  font-family: var(--font-mono);
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+}
+
+.management-page .management-table-row .col-time {
+  color: var(--color-ink-muted);
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+}
+
+.management-page .management-table-row .col-area {
+  color: var(--color-ink-muted);
+}
+
+.management-page .management-table-row .col-quota,
+.management-page .management-table-row .col-admitted {
+  color: var(--color-ink);
+  font-variant-numeric: tabular-nums;
+  font-weight: 600;
+}
+
+.management-page .management-table-row .col-status {
+  overflow: visible;
+}
+
+.management-page .management-table-row .status-badge {
+  min-height: 22px;
+  padding: 2px 8px;
+  font-size: 11px;
+  font-weight: 600;
+}
+
+.management-page .management-table-row .col-action {
+  position: sticky;
+  right: 0;
+  z-index: 1;
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  justify-content: flex-start;
+  gap: 5px;
+  min-width: 0;
+  overflow: visible;
+  white-space: nowrap;
+  background: var(--color-card);
+  box-shadow: -8px 0 12px rgb(15 23 42 / 4%);
+}
+
+.management-page .management-table-row:hover .col-action {
+  background: #f8fbff;
+}
+
+.management-page .management-table-row .col-action > .btn {
+  flex: 0 0 auto;
+  padding-inline: var(--management-action-label-inset);
+  white-space: nowrap;
+}
+
+.management-row-menu {
+  display: inline-flex;
+  flex: 0 0 auto;
+}
+
+.management-more-button {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
+  min-height: 32px;
+  padding: 0 7px;
+  color: #475569;
+  background: #fff;
+  border: 1px solid var(--color-hairline);
+  border-radius: 7px;
+  font: inherit;
+  font-size: 12px;
+  cursor: pointer;
+  transition: background-color 0.15s, border-color 0.15s, color 0.15s;
+}
+
+.management-more-button:hover {
+  color: var(--color-primary);
+  background: #f8fbff;
+  border-color: #bfdbfe;
+}
+
+.management-more-button:focus-visible {
+  outline: 3px solid var(--color-primary-soft-hover);
+  outline-offset: 2px;
+}
+
+.management-action-popper.el-dropdown__popper {
+  z-index: 3000 !important;
+  min-width: 150px;
+  border: 1px solid var(--color-hairline);
+  border-radius: 9px;
+  box-shadow: 0 10px 28px rgb(15 23 42 / 12%);
+}
+
+.management-action-popper .el-dropdown-menu {
+  padding: 5px;
+}
+
+.management-action-popper .el-dropdown-menu__item {
+  min-height: 34px;
+  border-radius: 6px;
+  font-size: 13px;
+}
+
+.management-action-popper .el-dropdown-menu__item.management-action-danger {
+  color: var(--color-semantic-error);
+}
+
+.management-action-popper .el-dropdown-menu__item.management-action-danger:hover,
+.management-action-popper .el-dropdown-menu__item.management-action-danger:focus {
+  color: #b91c1c;
+  background: #fef2f2;
+}
+
+.management-page .empty-state {
+  padding: 50px 20px;
+}
+
+.management-dialog-overlay {
+  position: fixed;
+  inset: 0;
+  z-index: 2000;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 20px;
+  background: var(--color-semantic-overlay);
+}
+
+.management-dialog-content {
+  display: flex;
+  flex-direction: column;
+  width: 560px;
+  max-width: 100%;
+  max-height: min(90vh, 840px);
+  overflow: hidden;
+  padding: 22px;
+  background: var(--color-card);
+  border: 1px solid var(--color-hairline);
+  border-radius: 14px;
+  box-shadow: var(--shadow-lg);
+}
+
+.management-dialog-content-sm {
+  width: 440px;
+}
+
+.management-dialog-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  margin-bottom: 16px;
+  padding-bottom: 14px;
+  border-bottom: 1px solid var(--color-hairline);
+}
+
+.management-dialog-title {
+  color: var(--color-ink);
+  font-size: 18px;
+  font-weight: 650;
+}
+
+.management-dialog-close {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: 0 0 36px;
+  width: 36px;
+  height: 36px;
+  color: var(--color-ink-muted);
+  background: transparent;
+  border: 0;
+  border-radius: 8px;
+  cursor: pointer;
+}
+
+.management-dialog-close:hover {
+  background: var(--color-surface-2);
+}
+
+.management-dialog-body {
+  display: flex;
+  flex: 1 1 auto;
+  flex-direction: column;
+  min-height: 0;
+  gap: 16px;
+  overflow-y: auto;
+}
+
+.management-form-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 14px;
+}
+
+.management-form-field {
+  display: flex;
+  min-width: 0;
+  flex-direction: column;
+  gap: 7px;
+}
+
+.management-form-field-full {
+  grid-column: 1 / -1;
+}
+
+.management-form-label {
+  color: var(--color-ink-muted);
+  font-size: 13px;
+}
+
+.management-field-error,
+.management-form-error {
+  color: var(--color-semantic-error);
+  font-size: 12px;
+  line-height: 1.45;
+}
+
+.management-form-hint {
+  color: var(--color-ink-subtle);
+  font-size: 12px;
+}
+
+.management-quota-info-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 9px 0;
+  border-bottom: 1px solid var(--color-hairline);
+}
+
+.management-quota-info-label {
+  color: var(--color-ink-muted);
+  font-size: 13px;
+}
+
+.management-quota-info-value {
+  color: var(--color-ink);
+  font-size: 13px;
+  font-weight: 600;
+  text-align: right;
+}
+
+.management-quota-preview {
+  display: flex;
+  justify-content: center;
+  padding: 8px 0;
+}
+
+.management-dialog-footer {
+  position: sticky;
+  bottom: 0;
+  display: flex;
+  justify-content: flex-end;
+  gap: 8px;
+  margin-top: 4px;
+  padding-top: 14px;
+  background: var(--color-card);
+  border-top: 1px solid var(--color-hairline);
+}
+
+@media (min-width: 761px) and (max-width: 1600px) {
+  .management-table-header,
+  .management-table-row {
+    gap: 4px;
+    padding-inline: 6px;
+  }
+
+  .management-student-table .management-table-header,
+  .management-student-table .management-table-row {
+    grid-template-columns: 24px minmax(76px, 0.95fr) minmax(52px, 0.7fr) minmax(64px, 0.85fr) minmax(100px, 1.2fr) minmax(52px, 0.65fr) minmax(44px, 0.55fr) minmax(40px, 0.5fr) minmax(128px, 1.3fr);
+  }
+
+  .management-teacher-table .management-table-header,
+  .management-teacher-table .management-table-row {
+    grid-template-columns: 24px minmax(54px, 0.8fr) minmax(42px, 0.65fr) minmax(48px, 0.8fr) minmax(32px, 0.5fr) minmax(72px, 1.1fr) minmax(34px, 0.5fr) minmax(34px, 0.5fr) minmax(36px, 0.5fr) minmax(205px, 2.1fr);
+  }
+
+  .management-admin-table .management-table-header,
+  .management-admin-table .management-table-row {
+    grid-template-columns: minmax(80px, 1fr) minmax(70px, 0.85fr) minmax(96px, 1.05fr) minmax(88px, 1fr) minmax(46px, 0.55fr) minmax(142px, 1.5fr);
+  }
+}
+
+@media (max-width: 760px) {
+  .management-table-wrap {
+    overflow: visible;
+  }
+
+  .management-table-header {
+    display: none;
+  }
+
+  .management-table-row {
+    grid-template-columns: repeat(2, minmax(0, 1fr)) !important;
+    gap: 10px 14px;
+    min-height: 0;
+    margin: 0 0 10px;
+    padding: 13px;
+    background: var(--color-card);
+    border: 1px solid var(--color-hairline);
+    border-radius: 10px;
+    box-shadow: 0 1px 2px rgb(15 23 42 / 3%);
+  }
+
+  .management-page .management-table-row > div:not(.col-action) {
+    display: flex;
+    align-items: flex-start;
+    flex-direction: column;
+    gap: 4px;
+    overflow: hidden;
+    white-space: normal;
+    overflow-wrap: anywhere;
+  }
+
+  .management-page .management-table-row .management-cell-value {
+    display: -webkit-box;
+    overflow: hidden;
+    white-space: normal;
+    overflow-wrap: anywhere;
+    -webkit-box-orient: vertical;
+    -webkit-line-clamp: 2;
+  }
+
+  .management-page .management-table-row .col-area .management-cell-value {
+    -webkit-line-clamp: 3;
+  }
+
+  .management-page .management-table-row > div[data-label]::before {
+    content: attr(data-label);
+    color: var(--color-ink-subtle);
+    font-size: 10px;
+    font-weight: 600;
+    line-height: 1.3;
+  }
+
+  .management-page .management-table-row .col-area,
+  .management-page .management-table-row .col-action {
+    grid-column: 1 / -1;
+  }
+
+  .management-page .management-table-row .col-action {
+    position: static;
+    right: auto;
+    width: 100%;
+    min-width: 0;
+    justify-content: flex-start;
+    flex-wrap: wrap;
+    margin-top: 2px;
+    padding-top: 9px;
+    border-top: 1px solid var(--color-hairline);
+    box-shadow: none;
+  }
+
+  .management-page .management-table-row .status-badge {
+    margin-top: 1px;
+  }
+}
+
+@media (max-width: 640px) {
+  .management-page {
+    gap: 12px;
+  }
+
+  .management-heading {
+    align-items: flex-start;
+    gap: 10px;
+  }
+
+  .management-title {
+    font-size: 22px;
+  }
+
+  .management-description {
+    max-width: 240px;
+    font-size: 12px;
+  }
+
+  .management-summary {
+    gap: 5px;
+    min-height: 30px;
+    padding: 5px 7px;
+    font-size: 10px;
+  }
+
+  .management-summary-count {
+    font-size: 13px;
+  }
+
+  .management-toolbar {
+    align-items: stretch;
+    flex-direction: column;
+    padding: 10px;
+  }
+
+  .management-toolbar-filters {
+    align-items: stretch;
+    flex-direction: column;
+  }
+
+  .management-search,
+  .management-select {
+    width: 100%;
+    min-width: 0;
+    flex: 1 1 auto;
+  }
+
+  .management-toolbar-actions {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 8px;
+  }
+
+  .management-toolbar-actions > .el-checkbox,
+  .management-toolbar-actions > .bulk-selection-count {
+    grid-column: 1 / -1;
+  }
+
+  .management-toolbar-actions > * {
+    min-width: 0;
+  }
+
+  .management-toolbar-actions .btn {
+    width: 100%;
+  }
+
+  .management-table-card.card {
+    padding: 8px;
+  }
+
+  .management-table-row {
+    gap: 9px 12px;
+    padding: 11px;
+  }
+
+  .management-page .management-table-row .col-action .btn {
+    min-height: 34px;
+    max-width: 100%;
+    padding-inline: 8px;
+  }
+
+  .management-page .management-table-row .col-action .management-row-menu,
+  .management-page .management-table-row .col-action .management-more-button {
+    max-width: 100%;
+  }
+
+  .management-dialog-overlay {
+    align-items: flex-end;
+    padding: 8px;
+  }
+
+  .management-dialog-content {
+    width: 100%;
+    max-height: calc(100dvh - 16px);
+    padding: 16px;
+    border-radius: 14px;
+  }
+
+  .management-form-grid {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .management-form-field-full {
+    grid-column: auto;
+  }
+
+  .management-dialog-footer .btn {
+    min-height: 40px;
+    min-width: 88px;
+  }
+}
+
+@media (forced-colors: active) {
+  .management-more-button,
+  .management-toolbar,
+  .management-table-card.card {
+    border: 1px solid CanvasText;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .management-table-row,
+  .management-more-button {
+    transition: none;
+  }
+}

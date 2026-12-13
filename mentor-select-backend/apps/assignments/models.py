@@ -18,6 +18,15 @@ class AutoAssignmentLog(TimeStampedModel):
         related_name="auto_assignment_logs",
         verbose_name="所属学年",
     )
+    durable_task = models.OneToOneField(
+        "durable_tasks.DurableTask",
+        on_delete=models.SET_NULL,
+        db_column="durable_task_id",
+        related_name="auto_assignment_log",
+        null=True,
+        blank=True,
+        verbose_name="持久化任务",
+    )
     status = models.PositiveSmallIntegerField(
         "状态",
         choices=AutoAssignmentStatus.choices,

@@ -3,6 +3,10 @@
 > 全栈导师双选平台：Vue 3 + TypeScript + Vite 前端，Django 5 + DRF 后端，MySQL 8 主库，Redis 负责锁/后台基础设施，JWT（SimpleJWT，支持轮换+黑名单）认证。
 > 许可证：MIT，Copyright (c) 2026 NyaTato。依赖各自许可证独立适用，见 `docs/third-party-notices.md`。
 
+## 当前公开源码
+
+前端生产提交为 `750349a76902d7f34503f8a3094a813b84784762`，后端为 `647314c3e0049ad6b4bb206de6b53e41acbce970`。学生可在最终结果页查看导师联系方式，管理员可导出第一轮学生报表。公开仓库保留独立的演示配置。
+
 ## 一句话业务
 
 学生（第一轮填报，可修改同一申请）→ 导师审核（通过/拒绝；第一轮已通过可在 `TEACHER_REVIEW` 阶段撤销）→ 第二轮（仅未录取学生，先到先得 FCFS，满额/无名额拒绝，可取消释放名额）→ 管理员人工分配 / 自动分配（预览→执行→撤销）→ 结果公示。系统状态机推进/回滚，全程审计日志。
@@ -24,9 +28,8 @@
 | `docs/resume-project.md` | 简历项目描述（只写已验证事实） |
 | `docs/interview-notes.md` | 面试问答要点（并发/缓存/鉴权/状态机） |
 | `docs/third-party-notices.md` | 第三方依赖许可证清单（按本地包元数据整理） |
-| `.env.example` | 根级安全示例（开发本地端点 + 空密码 + 占位密钥，生产示例明确不可用） |
 
-历史内部文档/会议纪要/旧性能报告不在公开链接中引用。以下截图取自隔离 SQLite 演示库，角色、学生和导师均为虚构数据：
+历史内部文档/会议纪要/旧性能报告不在公开链接中引用。以下为早期版本的界面示例，取自隔离 SQLite 演示库，角色、学生和导师均为虚构数据：
 
 ![管理员仪表盘](docs/screenshots/admin-dashboard.jpg)
 ![管理员人工分配](docs/screenshots/admin-manual-assignment.jpg)
@@ -64,7 +67,7 @@ stateDiagram-v2
 | 组 | 范围 | 状态 |
 |---|---|---|
 | A 已完成 v2（重建功能） | `api/urls.py` 档案 CRUD：`users/*`、`students/*`、`teachers/*`、`admins/*`（canonical ORM 重写，形状保持，权限收紧） | v2 正式入口 |
-| B 仍只 v1 | `imports/*`（上传/模板/任务/日志）、`logs/*`（操作/登录日志）；`auth/*` 按后端契约保留 v1 | 前端经 v1 调用 |
+| B 导入、日志与认证 | v2 注册了 `imports/`、`logs/` 和 `auth/` 路由。团队与后台任务入口分别为 `/api/v2/teams/`、`/api/v2/tasks/`。 | 具体子路径以 `mentor-select-backend/api/urls.py` 及其引用的 URL 配置为准 |
 | C 路由复用（非重建） | `applications/`、`assignments/（admissions/auto-logs/manual-assign/auto-assign/*）`、`announcements/`、`system/`、`statistics/`、`academic-years/`、`teachers/(profiles/directory/quotas)`：`api/urls.py（/api/v2/…）` 与 `config/api_urls.py（/api/v1/…）` include 同一套 `apps.*.urls`/View，因此 v1/v2 读到同一份业务状态；`POST applications/{id}/revoke-approval/` 在 v1/v2 同时可用（同一 router 别名） | 路由复用，不叫“重写 v2” |
 | D 旧归档 | `model/entity/*.py（managed=False）`、`lib/db_manager/base_db.py` 等当前无业务代码引用；原项目的 `model/sql/*.sql` 仅留在私有原仓库，公开副本不包含旧 SQL | 不参与运行 |
 
@@ -84,13 +87,15 @@ cd mentor-select-backend
 python -m venv venv
 venv\Scripts\activate
 python -m pip install -r requirements-tested.txt
+copy .env.example .env
+:: 编辑 .env，填入本机开发服务配置
 python manage.py migrate
 python manage.py runserver 127.0.0.1:8000
 
 :: 后端（灵活开发替代，仍受 constraints-security.txt 下限约束）
 python -m pip install -r requirements-dev.txt
 
-:: 前端
+:: 另开终端，从仓库根目录启动前端
 cd mentor-select-frontend
 npm ci
 npm run dev
@@ -99,7 +104,7 @@ npm run dev
 
 以上普通开发模式需在后端 `.env` 配置本机 MySQL、Redis、RabbitMQ；只体验核心流程可用下述 SQLite 隔离演示，不需配置外部服务。
 
-环境变量：复制各目录 `.env.example` 为 `.env` 后填入本机值；生产 `SECRET_KEY` 须 ≥50 随机字符且不含占位标记，`JWT_SIGNING_KEY` 显式设置时 ≥32 位（见 `config/settings/key_guard.py`，`prod.py` 启动即校验）。根 `.env.example` 只含开发本地端点与空密码/占位密钥，生产示例明确不可直接使用。
+环境变量：复制各目录 `.env.example` 为 `.env` 后填入本机值；生产 `SECRET_KEY` 须 ≥50 随机字符且不含占位标记，`JWT_SIGNING_KEY` 显式设置时 ≥32 位（见 `config/settings/key_guard.py`，`prod.py` 启动即校验）。
 
 ## 隔离演示（故意与生产隔离）
 

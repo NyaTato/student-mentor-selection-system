@@ -24,4 +24,5 @@ class ErrorCode:
     NOT_FOUND = 1003            # 资源不存在
     BUSINESS_ERROR = 1004       # 业务错误（ValueError 等）
     PASSWORD_INCORRECT = 1005   # 旧密码错误
+    PERMISSION_DENIED = 1006    # 权限不足
     SYSTEM_ERROR = 10001        # 服务器内部错误（与 v1 SYSTEM_ERROR 一致）

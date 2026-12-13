@@ -18,6 +18,12 @@ from apps.common.enums import UserRole, UserStatus
 from apps.users.models import User
 
 
+def _refresh_for(user):
+    token = RefreshToken.for_user(user)
+    token["auth_version"] = user.auth_token_version
+    return token
+
+
 @pytest.mark.django_db
 class TestLoginAPI:
     """登录端点 API 测试"""
@@ -100,7 +106,7 @@ class TestRefreshTokenAPI:
 
     def test_refresh_token_success(self, api_client, student_user):
         """有效 refresh token 换取新 access"""
-        refresh = RefreshToken.for_user(student_user)
+        refresh = _refresh_for(student_user)
         resp = api_client.post(
             "/api/v1/auth/refresh/",
             {"refresh": str(refresh)},
@@ -134,7 +140,7 @@ class TestRefreshTokenAPI:
 
     def test_refresh_token_disabled_user_rejected(self, api_client, student_user):
         """账号被禁用后，旧 refresh token 不能再换取 access（401）"""
-        refresh = RefreshToken.for_user(student_user)
+        refresh = _refresh_for(student_user)
         student_user.status = UserStatus.DISABLED.value
         student_user.save(update_fields=["status"])
 
@@ -147,7 +153,7 @@ class TestRefreshTokenAPI:
         """账号被软删除后，旧 refresh token 不能再换取 access（401）"""
         from django.utils import timezone
 
-        refresh = RefreshToken.for_user(student_user)
+        refresh = _refresh_for(student_user)
         student_user.deleted_at = timezone.now()
         student_user.save(update_fields=["deleted_at"])
 
@@ -171,7 +177,7 @@ class TestRefreshTokenRotation:
         """刷新返回**不同**的 refresh，且旧 refresh 被拉黑后不可再用（401）"""
         from rest_framework_simplejwt.exceptions import TokenError
 
-        old_refresh = RefreshToken.for_user(student_user)
+        old_refresh = _refresh_for(student_user)
         old_str = str(old_refresh)
 
         resp = api_client.post(self.REFRESH_URL, {"refresh": old_str}, format="json")
@@ -190,7 +196,7 @@ class TestRefreshTokenRotation:
 
     def test_new_refresh_token_works_after_rotation(self, api_client, student_user):
         """轮换后的新 refresh 可继续刷新（且再次轮换）"""
-        first = RefreshToken.for_user(student_user)
+        first = _refresh_for(student_user)
         resp1 = api_client.post(self.REFRESH_URL, {"refresh": str(first)}, format="json")
         assert resp1.status_code == 200
         new_refresh = resp1.data["data"]["refresh"]
@@ -202,7 +208,7 @@ class TestRefreshTokenRotation:
 
     def test_new_access_token_authenticates(self, api_client, student_user):
         """刷新出的新 access 可用于认证受保护接口"""
-        refresh = RefreshToken.for_user(student_user)
+        refresh = _refresh_for(student_user)
         resp = api_client.post(self.REFRESH_URL, {"refresh": str(refresh)}, format="json")
         new_access = resp.data["data"]["access"]
 
@@ -214,7 +220,7 @@ class TestRefreshTokenRotation:
         self, api_client, student_user
     ):
         """账号禁用后刷新被拒（401），且不会签出新 token"""
-        refresh = RefreshToken.for_user(student_user)
+        refresh = _refresh_for(student_user)
         student_user.status = UserStatus.DISABLED.value
         student_user.save(update_fields=["status"])
 
@@ -225,7 +231,7 @@ class TestRefreshTokenRotation:
         """账号软删除后刷新被拒（401）"""
         from django.utils import timezone
 
-        refresh = RefreshToken.for_user(student_user)
+        refresh = _refresh_for(student_user)
         student_user.deleted_at = timezone.now()
         student_user.save(update_fields=["deleted_at"])
 
@@ -234,7 +240,7 @@ class TestRefreshTokenRotation:
 
     def test_inactive_flag_rejected(self, api_client, student_user):
         """is_active=False（Django 层禁用）同样拒绝刷新"""
-        refresh = RefreshToken.for_user(student_user)
+        refresh = _refresh_for(student_user)
         student_user.is_active = False
         student_user.save(update_fields=["is_active"])
 
@@ -248,13 +254,30 @@ class TestLogoutAPI:
 
     def test_logout_success(self, authenticated_client, admin_user):
         """有效 refresh token 登出成功"""
-        refresh = RefreshToken.for_user(admin_user)
+        refresh = _refresh_for(admin_user)
         resp = authenticated_client.post(
             "/api/v1/auth/logout/",
             {"refresh": str(refresh)},
             format="json",
         )
         assert resp.status_code == 200
+
+    def test_role_change_revokes_existing_access_token(
+        self, authenticated_client, api_client, student_user
+    ):
+        """An account's former role token must not survive an admin role change."""
+        refresh = _refresh_for(student_user)
+        old_access = str(refresh.access_token)
+
+        response = authenticated_client.patch(
+            f"/api/v1/users/{student_user.id}/",
+            {"role": UserRole.TEACHER.value},
+            format="json",
+        )
+        assert response.status_code == 200
+
+        api_client.credentials(HTTP_AUTHORIZATION=f"Bearer {old_access}")
+        assert api_client.get("/api/v1/auth/me/").status_code == 401
 
     def test_logout_invalid_token(self, authenticated_client):
         """无效 refresh token 登出返回 400"""
@@ -374,13 +397,13 @@ class TestChangePasswordAPI:
         )
         assert resp.status_code == 401
 
-    def test_student_can_change_own_password(self, student_client, student_user):
-        """学生可以修改自己的密码"""
+    def test_student_cannot_change_own_password(self, student_client, student_user):
+        """学生账号密码由管理员统一管理，学生本人不能修改"""
         resp = student_client.post(
             "/api/v1/auth/change-password/",
             {"old_password": "TestPass123!", "new_password": "StudentNew123!"},
             format="json",
         )
-        assert resp.status_code == 200
+        assert resp.status_code == 403
         student_user.refresh_from_db()
-        assert student_user.check_password("StudentNew123!")
+        assert student_user.check_password("TestPass123!")

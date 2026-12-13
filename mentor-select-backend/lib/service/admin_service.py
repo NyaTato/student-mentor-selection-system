@@ -17,6 +17,7 @@ from apps.common.enums import UserRole, UserStatus
 from apps.users.models import AdminProfile
 from lib.db_manager.admin_db import AdminDB
 from lib.db_manager.user_db import UserDB
+from lib.service.user_service import UserService
 
 
 class AdminService:
@@ -57,7 +58,7 @@ class AdminService:
         Returns:
             {"user_id": <canonical user_id>, "admin_id": <同一 canonical user_id>}
         """
-        if UserDB.get_by_username(username) is not None:
+        if UserDB.username_exists_including_deleted(username):
             raise ValueError(f"用户名 {username} 已存在")
         if len(password) < 8:
             raise ValueError("密码长度至少8位")
@@ -82,10 +83,9 @@ class AdminService:
     @staticmethod
     @transaction.atomic
     def delete_admin(admin_id: int) -> int:
-        """软删除管理员（档案 + 账号），保留历史外键关系"""
+        """物理删除管理员档案和账号，同时保护最后一个有效管理员。"""
         admin = AdminDB.get_by_id(admin_id)
         if admin is None:
             return 0
-        affected = AdminDB.delete(admin_id)
-        UserDB.delete(admin.user_id)
-        return affected
+        # UserDB centrally removes the profile then account in this transaction.
+        return UserService.delete_user(admin.user_id)

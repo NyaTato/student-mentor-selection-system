@@ -3,6 +3,8 @@
 覆盖 Model / Repository / Service / Serializer / API / Permission
 """
 import pytest
+from django.db import connection
+from django.test.utils import CaptureQueriesContext
 from django.utils import timezone
 
 from apps.announcements.models import Announcement
@@ -114,16 +116,10 @@ class TestAnnouncementModel:
         assert qs[0].id == second.id
         assert qs[1].id == first.id
 
-    def test_soft_delete(self, announcement):
-        """软删除后默认 manager 不返回，all_objects 返回全部"""
-        from django.utils import timezone
-
+    def test_repository_hard_delete_physically_deletes(self, announcement):
         ann_id = announcement.id
-        announcement.deleted_at = timezone.now()
-        announcement.save(update_fields=["deleted_at"])
-
-        assert not Announcement.objects.filter(id=ann_id).exists()
-        assert Announcement.all_objects.filter(id=ann_id).exists()
+        AnnouncementRepository().hard_delete(announcement)
+        assert not Announcement.all_objects.filter(id=ann_id).exists()
 
 
 @pytest.mark.django_db
@@ -229,11 +225,16 @@ class TestAnnouncementRepository:
         # update 会自增 version
         assert updated.version == announcement.version + 1 or updated.version >= 2
 
-    def test_soft_delete(self, announcement):
+    def test_hard_delete_physically_deletes(self, announcement):
+        repo = AnnouncementRepository()
+        repo.hard_delete(announcement)
+        assert not Announcement.objects.filter(id=announcement.id).exists()
+        assert not Announcement.all_objects.filter(id=announcement.id).exists()
+
+    def test_legacy_soft_delete_method_is_physical(self, announcement):
         repo = AnnouncementRepository()
         repo.soft_delete(announcement)
-        assert not Announcement.objects.filter(id=announcement.id).exists()
-        assert Announcement.all_objects.filter(id=announcement.id).exists()
+        assert not Announcement.all_objects.filter(pk=announcement.pk).exists()
 
 
 @pytest.mark.django_db
@@ -351,7 +352,7 @@ class TestAnnouncementService:
         result = service.delete(announcement.id)
         assert result.id == announcement.id
         assert not Announcement.objects.filter(id=announcement.id).exists()
-        assert Announcement.all_objects.filter(id=announcement.id).exists()
+        assert not Announcement.all_objects.filter(id=announcement.id).exists()
 
     def test_delete_not_found(self):
         service = AnnouncementService()
@@ -705,7 +706,7 @@ class TestAnnouncementAPI:
 class TestAnnouncementPermission:
     """公告权限测试
 
-    读契约（Task 02 有意变更）：list/retrieve 对**已认证用户**开放，
+    读契约：list/retrieve 对**已认证用户**开放，
     但非管理员**只能**看到 `is_published=True` 的公告（草稿不可见，
     即使显式请求 `?is_published=false`）。
     写操作（create/update/destroy/publish/unpublish）仍为管理员专属。
@@ -828,3 +829,47 @@ class TestAnnouncementPermission:
             ANNOUNCEMENT_LIST_URL, payload, format="json"
         )
         assert resp.status_code == 201
+
+
+@pytest.mark.django_db(transaction=True)
+def test_v2_public_announcement_cache_hits_and_invalidates_after_unpublish(
+    student_user, admin_user, academic_year, published_announcement
+):
+    """Public year list is cached; an admin unpublish invalidates only after commit."""
+    from django.core.cache import cache
+    from rest_framework.test import APIClient
+    from rest_framework_simplejwt.tokens import RefreshToken
+
+    student_token = RefreshToken.for_user(student_user)
+    student_token["auth_version"] = student_user.auth_token_version
+    admin_token = RefreshToken.for_user(admin_user)
+    admin_token["auth_version"] = admin_user.auth_token_version
+    student_client = APIClient()
+    student_client.credentials(HTTP_AUTHORIZATION=f"Bearer {student_token.access_token}")
+    admin_client = APIClient()
+    admin_client.credentials(HTTP_AUTHORIZATION=f"Bearer {admin_token.access_token}")
+
+    cache.clear()
+    url = "/api/v2/announcements/"
+    params = {"academic_year": academic_year.id}
+
+    first = student_client.get(url, params)
+    assert first.status_code == 200
+    assert [row["id"] for row in first.data["data"]["list"]] == [published_announcement.id]
+
+    with CaptureQueriesContext(connection) as queries:
+        hit = student_client.get(url, params)
+    assert hit.status_code == 200
+    assert [row["id"] for row in hit.data["data"]["list"]] == [published_announcement.id]
+    assert not any("announcement" in query["sql"].lower() for query in queries.captured_queries), [
+        query["sql"] for query in queries.captured_queries
+    ]
+
+    unpublished = admin_client.post(
+        f"/api/v2/announcements/{published_announcement.id}/unpublish/"
+    )
+    assert unpublished.status_code == 200
+
+    refreshed = student_client.get(url, params)
+    assert refreshed.status_code == 200
+    assert refreshed.data["data"]["list"] == []

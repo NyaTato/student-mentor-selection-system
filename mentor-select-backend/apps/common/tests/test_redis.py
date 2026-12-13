@@ -10,6 +10,7 @@
 from __future__ import annotations
 
 import json
+import logging
 from unittest.mock import MagicMock, patch
 
 import pytest
@@ -304,6 +305,22 @@ class TestDistributedLock:
             lock.acquire()
             assert lock.release() is True
             mock_client.eval.assert_called_once()
+
+    def test_lock_owner_token_is_not_written_to_logs(self, caplog):
+        owner_token = "lock-owner-secret-test-value"
+        with patch("apps.common.lock.get_redis_client") as mock_get_client:
+            mock_client = MagicMock()
+            mock_client.set.return_value = True
+            mock_client.eval.return_value = 1
+            mock_get_client.return_value = mock_client
+
+            lock = DistributedLock("lock:test", ttl=10, token=owner_token)
+            with caplog.at_level(logging.DEBUG, logger="apps.common.lock"):
+                lock.acquire()
+                lock.release()
+
+        assert owner_token not in caplog.text
+        assert "Lock acquired: key=lock:test" in caplog.text
 
     def test_context_manager_success(self):
         """上下文管理器获取锁"""

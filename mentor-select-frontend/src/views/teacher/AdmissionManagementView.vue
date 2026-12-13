@@ -1,7 +1,10 @@
 <script setup lang="ts">
-import { computed, ref } from 'vue'
+import { computed, ref, watch } from 'vue'
 import { useTeacherStore } from '@/stores/teacher'
-import { SystemState, AssignmentSource } from '@/types'
+import { useSharedStore } from '@/stores/shared'
+import { SystemState, AssignmentSource, UserRole } from '@/types'
+import { teamApi, type TeamApplication } from '@/api/teams'
+import { ElMessage, ElMessageBox } from 'element-plus'
 import { CircleCheckFilled, InfoFilled } from '@element-plus/icons-vue'
 import AppCard from '@/components/base/AppCard.vue'
 import AppButton from '@/components/base/AppButton.vue'
@@ -14,7 +17,27 @@ import { formatDateTime } from '@/composables/useFormatTime'
 import { getAssignmentSourceBadge } from '@/utils/badges'
 
 const teacherStore = useTeacherStore()
+const sharedStore = useSharedStore()
 const isRevoking = ref(false)
+const teamRows = ref<TeamApplication[]>([])
+const teamRowsReady = ref(false)
+const teamBusyId = ref<number | null>(null)
+
+async function loadTeamAdmissions() {
+  if (!sharedStore.currentAcademicYearId) return
+  teamRowsReady.value = false
+  try {
+    teamRows.value = await teamApi.teacherApplications(sharedStore.currentAcademicYearId)
+    teamRowsReady.value = true
+  } catch {
+    teamRows.value = []
+    ElMessage.error('队伍录取信息读取失败，已禁用逐人撤销；请刷新重试')
+  }
+}
+watch(() => sharedStore.currentAcademicYearId, () => { void loadTeamAdmissions() }, { immediate: true })
+
+const approvedTeams = computed(() => teamRows.value.filter((row) => row.round === 1 && row.status === 2))
+const teamStudentIds = computed(() => new Set(approvedTeams.value.flatMap((row) => row.members.map((member) => member.student_id))))
 
 /* 仅在导师筛选阶段允许修改录取名单（R2-04） */
 const canModify = computed(() => teacherStore.systemState === SystemState.TEACHER_REVIEW)
@@ -23,7 +46,7 @@ const quota = computed(() => teacherStore.quotaInfo)
 
 /* 已录取列表 */
 const admittedList = computed(() =>
-  teacherStore.myAdmissions.map((adm) => {
+  teacherStore.myAdmissions.filter((adm) => !teamStudentIds.value.has(adm.studentId)).map((adm) => {
     const student = teacherStore.getStudentById(adm.studentId)
     const application = teacherStore.applications.find(
       (a) => a.studentId === adm.studentId && a.teacherId === adm.teacherId,
@@ -31,6 +54,7 @@ const admittedList = computed(() =>
     return {
       admissionId: adm.id,
       applicationId: adm.applicationId,
+      autoApproved: application?.autoApproved ?? false,
       studentId: adm.studentId,
       studentName: student?.name ?? '未知',
       studentNumber: student?.studentId ?? '-',
@@ -42,9 +66,29 @@ const admittedList = computed(() =>
   }),
 )
 
+async function rejectTeam(row: TeamApplication) {
+  if (teamBusyId.value !== null) return
+  try {
+    await ElMessageBox.confirm(`将整队撤销 ${row.member_count} 名学生的录取并释放对应名额。`, '确认修改审核结果', { type: 'warning' })
+  } catch { return }
+  teamBusyId.value = row.id
+  try {
+    await teamApi.review(row, false)
+    const refresh = await Promise.allSettled([loadTeamAdmissions(), sharedStore.loadFromServer(UserRole.TEACHER)])
+    if (refresh.some((result) => result.status === 'rejected') || !teamRowsReady.value) {
+      ElMessage.warning('整队审核已保存，但页面数据刷新失败，请重新打开页面核对')
+    }
+    ElMessage.success('已整队改为拒绝')
+  } catch {
+    ElMessage.error('整队审核修改失败，请刷新后核对')
+  } finally {
+    teamBusyId.value = null
+  }
+}
+
 /* 撤销录取 — 导师筛选阶段内可修改（R2-04） */
 async function handleRevoke(admissionId: number) {
-  if (isRevoking.value) return
+  if (isRevoking.value || !teamRowsReady.value) return
   if (!confirm('确认撤销该学生的录取？撤销后该学生将进入第二轮。')) return
   isRevoking.value = true
   try {
@@ -88,7 +132,17 @@ async function handleRevoke(admissionId: number) {
 
     <!-- 已录取学生列表 -->
     <section class="section">
-      <h2 class="section-title">已录取学生（{{ admittedList.length }}）</h2>
+      <h2 class="section-title">已录取学生（{{ teacherStore.myAdmissions.length }}）</h2>
+      <StateNotice v-if="!teamRowsReady" :icon="InfoFilled">正在核对队伍录取信息，逐人操作暂不可用。</StateNotice>
+      <AppCard v-if="approvedTeams.length" variant="default">
+        <div class="team-admission-heading">整队录取 · {{ approvedTeams.length }} 支队伍</div>
+        <div v-for="row in approvedTeams" :key="row.id" class="team-admission-row">
+          <div><strong>{{ row.team_no }}</strong><p>{{ row.members.map((member) => `${member.student_name}（${member.class_name || '未填写班级'}）`).join('、') }}</p></div>
+          <span>{{ row.member_count }} 人 · 占用 {{ row.member_count }} 个名额</span>
+          <AppButton v-if="canModify && !row.auto_approved" variant="danger" :disabled="teamBusyId !== null" @click="rejectTeam(row)">整队改为拒绝</AppButton>
+          <el-tag v-else-if="canModify && row.auto_approved" type="success" effect="plain">系统自动录取，不能由导师修改</el-tag>
+        </div>
+      </AppCard>
       <AppCard variant="default">
         <div v-if="admittedList.length" class="admit-table">
           <div class="admit-table-header">
@@ -107,13 +161,13 @@ async function handleRevoke(admissionId: number) {
             <div class="col-source">
               <StatusBadge
                 :variant="getAssignmentSourceBadge(item.source).variant"
-                :label="getAssignmentSourceBadge(item.source).label"
+                :label="item.autoApproved ? '已自动录取' : getAssignmentSourceBadge(item.source).label"
               />
             </div>
             <div class="col-time">{{ item.admittedAt === '-' ? '-' : formatDateTime(item.admittedAt) }}</div>
             <div class="col-action">
               <AppButton
-                v-if="canModify && item.source === AssignmentSource.ROUND1 && item.applicationId !== null"
+                v-if="canModify && teamRowsReady && !item.autoApproved && item.source === AssignmentSource.ROUND1 && item.applicationId !== null"
                 variant="danger"
                 :disabled="isRevoking"
                 @click="handleRevoke(item.admissionId)"
@@ -132,7 +186,8 @@ async function handleRevoke(admissionId: number) {
 
 <style scoped>
 .page-container {
-  max-width: 1100px;
+  width: 100%;
+  max-width: none;
 }
 
 .page-title {
@@ -233,5 +288,31 @@ async function handleRevoke(admissionId: number) {
 
 .action-readonly {
   color: var(--color-ink-tertiary);
+}
+
+.team-admission-heading {
+  font-weight: 700;
+  color: var(--color-ink);
+  padding-bottom: var(--spacing-sm);
+  border-bottom: 1px solid var(--color-hairline);
+}
+
+.team-admission-row {
+  display: flex;
+  align-items: center;
+  gap: var(--spacing-md);
+  padding: var(--spacing-md) 0;
+  border-bottom: 1px solid var(--color-hairline);
+}
+
+.team-admission-row:last-child { border-bottom: 0; }
+.team-admission-row > div { flex: 1; min-width: 0; }
+.team-admission-row p { margin: 4px 0 0; color: var(--color-ink-muted); line-height: 1.6; }
+.team-admission-row > span { white-space: nowrap; color: var(--color-ink-muted); }
+
+@media (max-width: 640px) {
+  .team-admission-row { align-items: flex-start; flex-direction: column; }
+  .admit-table { overflow-x: auto; }
+  .admit-table-header, .admit-table-row { min-width: 650px; }
 }
 </style>

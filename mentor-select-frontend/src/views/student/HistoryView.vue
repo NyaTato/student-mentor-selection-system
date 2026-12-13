@@ -98,7 +98,8 @@ function statusVariant(status: string): BadgeVariant {
 
 <style scoped>
 .page-container {
-  max-width: 720px;
+  width: 100%;
+  max-width: none;
 }
 
 .page-title {
@@ -218,5 +219,34 @@ function statusVariant(status: string): BadgeVariant {
   font-size: var(--text-body-sm);
   color: var(--color-ink-subtle);
   margin: 0;
+}
+
+@media (max-width: 600px) {
+  .page-description {
+    margin-bottom: 12px;
+  }
+
+  .history-list {
+    gap: 16px;
+  }
+
+  .history-section {
+    gap: 8px;
+  }
+
+  .timeline-item {
+    padding-left: 20px;
+    margin-bottom: 12px;
+  }
+
+  .timeline-head,
+  .timeline-meta {
+    align-items: flex-start;
+    gap: 6px 10px;
+  }
+
+  .timeline-card {
+    gap: 4px;
+  }
 }
 </style>

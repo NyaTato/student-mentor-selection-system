@@ -52,7 +52,7 @@ from apps.common.exceptions import BusinessException, StateTransitionError
 from apps.common.lock import LockAcquisitionError
 from apps.students.models import StudentProfile
 from apps.system.models import SystemState
-from apps.teachers.models import TeacherProfile, TeacherQuota
+from apps.teachers.models import Major, TeacherProfile, TeacherQuota
 from apps.users.models import User
 
 
@@ -94,6 +94,8 @@ def _create_teacher(teacher_number, name, max_quota, academic_year):
         college="计算机学院",
         research_area="AI",
     )
+    major, _ = Major.objects.get_or_create(name="CS", normalized_name="cs")
+    profile.majors.add(major)
     TeacherQuota.objects.create(
         academic_year=academic_year,
         teacher=profile,

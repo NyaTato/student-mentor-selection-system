@@ -29,12 +29,18 @@ export enum ImportTaskStatus {
   COMPLETED = 'COMPLETED',
   PARTIALLY_COMPLETED = 'PARTIALLY_COMPLETED',
   FAILED = 'FAILED',
+  CANCELLED = 'CANCELLED',
 }
 
 /* 导入行状态 — 对应 DATABASE.md ImportRowStatus */
 export enum ImportRowStatus {
   SUCCESS = 'SUCCESS',
   FAILED = 'FAILED',
+  PARTIAL = 'PARTIAL',
+}
+
+export enum ImportTaskRole {
+  COMBINED = 'STUDENT_TEACHER',
 }
 
 /* 自动分配批次状态 — 对应 DATABASE.md AutoAssignmentStatus */
@@ -105,9 +111,16 @@ export interface TeacherInfo extends UserInfo {
   department: string
   title: string
   researchArea: string
+  phone?: string
+  email?: string
+  responsibleMajors?: string[]
   profile: string
   maxQuota: number
   currentAdmitted: number
+  applicantCount?: number
+  pendingApplicantCount?: number
+  roundAdmittedCount?: number
+  rejectedApplicantCount?: number
   projectDirection: string
   researchTopics: string
   requirements: string
@@ -123,6 +136,8 @@ export interface Application {
   teacherId: number
   round: 1 | 2
   status: ApplicationStatus
+  autoApproved?: boolean
+  version: number
   createdAt: string
   updatedAt: string
 }
@@ -135,6 +150,7 @@ export interface Admission {
   teacherId: number
   source: AssignmentSource
   applicationId: number | null
+  teamNo?: string | null
   autoAssignmentLogId: number | null
   createdAt: string
 }
@@ -166,6 +182,7 @@ export interface AdminInfo {
   username: string
   name: string
   role: UserRole
+  status?: AccountStatus
   createdAt: string
   lastLoginAt?: string
   /* v2 管理员档案主键（admin_id），用于 v2 接口路径参数；id 字段仍为 user_id */
@@ -260,10 +277,11 @@ export interface AutoAssignmentLog {
 export interface ImportTask {
   id: number
   academicYearId: number
-  role: UserRole
+  role: UserRole | ImportTaskRole
   fileName: string
   fileSize: number
   status: ImportTaskStatus
+  retryAvailable?: boolean
   totalRows: number
   successCount: number
   failureCount: number

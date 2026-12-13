@@ -12,12 +12,12 @@ const selectedFile = ref<File | null>(null)
 const errorMessage = ref('')
 
 const MAX_SIZE = 5 * 1024 * 1024 /* 5MB — R11-03 */
-const ACCEPTED = ['.xlsx', '.xls']
+const ACCEPTED = ['.xlsx']
 
 function validate(file: File): string {
   const ext = '.' + (file.name.split('.').pop() ?? '').toLowerCase()
   if (!ACCEPTED.includes(ext)) {
-    return '仅支持 .xlsx 和 .xls 格式文件'
+    return '仅支持 .xlsx 格式文件'
   }
   if (file.size > MAX_SIZE) {
     return '文件大小不能超过 5MB'
@@ -89,7 +89,7 @@ function formatSize(bytes: number): string {
     >
       <el-icon class="upload-icon"><UploadFilled /></el-icon>
       <p class="upload-text">点击或拖拽 Excel 文件到此处</p>
-      <p class="upload-hint">支持 .xlsx / .xls 格式，最大 5MB</p>
+      <p class="upload-hint">支持 .xlsx 格式，最大 5MB</p>
     </el-upload>
 
     <!-- 已选文件展示 -->

@@ -51,8 +51,8 @@ class TestUserModel:
         )
         assert user.role == UserRole.STUDENT.value
 
-    def test_user_soft_delete(self):
-        """软删除后默认 manager 不返回"""
+    def test_legacy_soft_deleted_user_is_hidden_by_default_manager(self):
+        """旧数据的 deleted_at 仍由默认 manager 隐藏。"""
         from django.utils import timezone
 
         user = User.objects.create_user(
@@ -179,6 +179,7 @@ class TestAuthService:
             password="TestPass123!",
         )
         refresh = RefreshToken.for_user(user)
+        refresh["auth_version"] = user.auth_token_version
         AuthService.logout(str(refresh))  # 不抛异常即通过
 
     def test_logout_invalid_token(self):
@@ -193,6 +194,7 @@ class TestAuthService:
             password="TestPass123!",
         )
         refresh = RefreshToken.for_user(user)
+        refresh["auth_version"] = user.auth_token_version
         result = AuthService.refresh_token(str(refresh))
         assert "access" in result
         assert "refresh" in result
@@ -216,6 +218,37 @@ class TestUserService:
         assert user.id is not None
         assert user.username == "newuser"
         assert user.check_password("NewPass123!")
+
+    def test_delete_user_preserves_import_audit_history(
+        self, teacher_profile, admin_user, academic_year
+    ):
+        from apps.common.enums import ImportRowStatus, ImportTaskStatus
+        from apps.common.exceptions import ConflictError
+        from apps.imports.models import ImportLog, ImportTask
+        from apps.teachers.models import TeacherProfile
+
+        task = ImportTask.objects.create(
+            academic_year=academic_year,
+            role=UserRole.STUDENT.value,
+            status=ImportTaskStatus.SUCCESS.value,
+            file_name="audit.xlsx",
+            file_size=10,
+            triggered_by=admin_user,
+        )
+        log = ImportLog.objects.create(
+            task=task,
+            row_number=1,
+            row_data="redacted test row",
+            status=ImportRowStatus.SUCCESS.value,
+            created_user=teacher_profile.user,
+        )
+
+        with pytest.raises(ConflictError):
+            UserService().delete(teacher_profile.user_id)
+
+        assert User.all_objects.filter(pk=teacher_profile.user_id).exists()
+        assert TeacherProfile.all_objects.filter(pk=teacher_profile.user_id).exists()
+        assert ImportLog.objects.filter(pk=log.pk, created_user=teacher_profile.user).exists()
 
     def test_create_user_duplicate_username(self):
         User.objects.create_user(
@@ -295,15 +328,14 @@ class TestUserService:
         user.refresh_from_db()
         assert user.status == UserStatus.ACTIVE.value
 
-    def test_soft_delete_user(self):
+    def test_delete_user_physically_removes_account(self):
         user = User.objects.create_user(
             username="deluser",
             password="TestPass123!",
         )
         service = UserService()
         service.delete(user.id)
-        # 软删除后默认 manager 不返回
-        assert not User.objects.filter(id=user.id).exists()
+        assert not User.all_objects.filter(id=user.id).exists()
 
 
 @pytest.mark.django_db

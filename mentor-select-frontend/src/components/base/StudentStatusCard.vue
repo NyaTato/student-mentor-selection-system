@@ -6,40 +6,13 @@ const props = defineProps<{
   status: StudentStatus
 }>()
 
-const statusConfig: Record<StudentStatus, { label: string; color: string; bg: string }> = {
-  [StudentStatus.NOT_SUBMITTED]: {
-    label: '未填报一轮志愿',
-    color: 'var(--color-ink-subtle)',
-    bg: 'var(--color-surface-3)',
-  },
-  [StudentStatus.WAITING_REVIEW]: {
-    label: '一轮待筛选',
-    color: 'var(--color-semantic-warning)',
-    bg: 'var(--color-warning-bg)',
-  },
-  [StudentStatus.ACCEPTED]: {
-    label: '一轮录取成功',
-    color: 'var(--color-semantic-success)',
-    bg: 'var(--color-success-bg)',
-  },
-  [StudentStatus.REJECTED]: {
-    label: '一轮落选可报二轮',
-    color: 'var(--color-semantic-error)',
-    bg: 'var(--color-error-bg)',
-  },
-  [StudentStatus.ROUND2_MATCHED]: {
-    label: '二轮匹配完成',
-    color: 'var(--color-semantic-success)',
-    bg: 'var(--color-success-bg)',
-  },
-  [StudentStatus.WAITING_ASSIGNMENT]: {
-    label: '未匹配待分配',
-    color: 'var(--color-semantic-warning)',
-    bg: 'var(--color-warning-bg)',
-  },
-}
-
-const config = computed(() => statusConfig[props.status])
+const isAdmitted = computed(() =>
+  props.status === StudentStatus.ACCEPTED || props.status === StudentStatus.ROUND2_MATCHED,
+)
+const config = computed(() => isAdmitted.value
+  ? { label: '已录取', color: 'var(--color-semantic-success)', bg: 'var(--color-success-bg)' }
+  : { label: '待录取', color: 'var(--color-semantic-warning)', bg: 'var(--color-warning-bg)' },
+)
 </script>
 
 <template>

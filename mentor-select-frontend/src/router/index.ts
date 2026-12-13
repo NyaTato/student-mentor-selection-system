@@ -13,7 +13,10 @@ const studentRoutes: RouteRecordRaw[] = [
       { path: 'dashboard', name: 'StudentDashboard', component: () => import('@/views/student/DashboardView.vue') },
       { path: 'personal-info', name: 'StudentPersonalInfo', component: () => import('@/views/student/PersonalInfoView.vue') },
       { path: 'teachers', name: 'StudentTeacherList', component: () => import('@/views/student/TeacherListView.vue') },
-      { path: 'first-round/apply', name: 'StudentFirstRoundApply', component: () => import('@/views/student/FirstRoundApplyView.vue') },
+      { path: 'team', name: 'StudentTeam', component: () => import('@/views/student/TeamView.vue') },
+      /* Keep old bookmarks working while the standalone form is replaced by
+       * the in-context selection action in the teacher list/detail dialog. */
+      { path: 'first-round/apply', name: 'StudentFirstRoundApply', redirect: '/student/teachers' },
       { path: 'first-round/my', name: 'StudentMyFirstRound', component: () => import('@/views/student/MyFirstRoundView.vue') },
       { path: 'first-round/result', name: 'StudentFirstRoundResult', component: () => import('@/views/student/FirstRoundResultView.vue') },
       { path: 'second-round/teachers', name: 'StudentSecondRoundTeacherList', component: () => import('@/views/student/SecondRoundTeacherListView.vue') },
@@ -34,6 +37,7 @@ const teacherRoutes: RouteRecordRaw[] = [
       { path: '', redirect: '/teacher/dashboard' },
       { path: 'dashboard', name: 'TeacherDashboard', component: () => import('@/views/teacher/DashboardView.vue') },
       { path: 'applications', name: 'TeacherApplicationList', component: () => import('@/views/teacher/ApplicationListView.vue') },
+      { path: 'team-applications', name: 'TeacherTeamApplications', redirect: '/teacher/applications' },
       { path: 'admission', name: 'TeacherAdmissionManagement', component: () => import('@/views/teacher/AdmissionManagementView.vue') },
       { path: 'assigned-students', name: 'TeacherAssignedStudents', component: () => import('@/views/teacher/AssignedStudentsView.vue') },
       { path: 'quota', name: 'TeacherQuotaOverview', component: () => import('@/views/teacher/QuotaOverviewView.vue') },
@@ -52,6 +56,7 @@ const adminRoutes: RouteRecordRaw[] = [
       { path: '', redirect: '/admin/dashboard' },
       { path: 'dashboard', name: 'AdminDashboard', component: () => import('@/views/admin/DashboardView.vue') },
       { path: 'students', name: 'AdminStudentManagement', component: () => import('@/views/admin/StudentManagementView.vue') },
+      { path: 'teams', name: 'AdminTeamManagement', component: () => import('@/views/admin/TeamManagementView.vue') },
       { path: 'teachers', name: 'AdminTeacherManagement', component: () => import('@/views/admin/TeacherManagementView.vue') },
       { path: 'administrators', name: 'AdminAdminManagement', component: () => import('@/views/admin/AdminManagementView.vue') },
       { path: 'system-state', name: 'AdminSystemStateControl', component: () => import('@/views/admin/SystemStateControlView.vue') },

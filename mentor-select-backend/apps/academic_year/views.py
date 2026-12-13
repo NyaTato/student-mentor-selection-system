@@ -9,7 +9,7 @@ from apps.academic_year.serializers import (
     AcademicYearUpdateSerializer,
 )
 from apps.academic_year.services import AcademicYearService
-from apps.common.permissions import IsAdmin, IsAuthenticated
+from apps.common.permissions import IsAdmin, IsAdminOrReadOnly, IsAuthenticated
 from apps.common.response import ApiResponse
 from apps.common.viewsets import BaseApiResponseViewSet
 
@@ -32,10 +32,10 @@ class AcademicYearViewSet(BaseApiResponseViewSet):
     permission_classes = [IsAuthenticated, IsAdmin]
 
     def get_permissions(self):
-        """查询接口（list/retrieve/active）对所有登录用户开放，
+        """查询接口（list/retrieve/active）对已知业务角色开放，
         写操作（create/update/destroy/activate/close）保持 IsAdmin。"""
         if self.action in ("list", "retrieve", "active"):
-            return [IsAuthenticated()]
+            return [IsAdminOrReadOnly()]
         return [IsAuthenticated(), IsAdmin()]
 
     def get_queryset(self):

@@ -34,6 +34,16 @@ class UserDB:
         return User.objects.filter(username=username).first()
 
     @staticmethod
+    def username_exists_including_deleted(username: str) -> bool:
+        """Check the database-wide unique username, including soft-deleted users.
+
+        Soft deletion does not remove the row or release its unique index value.
+        Creation checks must therefore use ``all_objects`` instead of the
+        default manager, which intentionally hides deleted accounts.
+        """
+        return User.all_objects.filter(username=username).exists()
+
+    @staticmethod
     def list_all(limit: int = 100, offset: int = 0) -> list[User]:
         """查询用户列表（分页，按 id 降序）"""
         return list(User.objects.order_by("-id")[offset : offset + limit])
@@ -83,21 +93,25 @@ class UserDB:
             return 0
         if not fields:
             return 0
+        old_role = user.role
+        old_status = user.status
         for key, value in fields.items():
             setattr(user, key, value)
         if "status" in fields:
             user.is_active = fields["status"] == int(UserStatus.ACTIVE)
+        if user.role != old_role or user.status != old_status:
+            user.auth_token_version += 1
         user.version = (user.version or 0) + 1
         user.save()
         return 1
 
     @staticmethod
     def delete(user_id: int) -> int:
-        """软删除用户（保留历史外键关系），返回受影响行数"""
-        from apps.common.repositories import BaseRepository
+        """物理删除账号和仍存在的角色档案，保留外键保护的业务历史。"""
+        from apps.users.deletion import hard_delete_user_and_profile
 
         user = UserDB.get_by_id(user_id)
         if user is None:
             return 0
-        BaseRepository(User).soft_delete(user)
+        hard_delete_user_and_profile(user)
         return 1

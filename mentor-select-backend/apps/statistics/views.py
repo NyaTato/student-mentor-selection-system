@@ -145,3 +145,14 @@ class TeacherQuotaStatisticsView(APIView):
 
         data = statistics_service.get_teachers_quota_statistics(academic_year_id)
         return ApiResponse.success(data=data, message="查询成功")
+
+
+class StudentClassStatisticsView(APIView):
+    """Global student roster reconciliation by class."""
+
+    permission_classes = [IsAuthenticated, IsAdmin]
+
+    @extend_schema(tags=["统计分析"], summary="学生班级人数核对")
+    def get(self, request):
+        data = statistics_service.get_student_class_summary()
+        return ApiResponse.success(data=data, message="查询成功")

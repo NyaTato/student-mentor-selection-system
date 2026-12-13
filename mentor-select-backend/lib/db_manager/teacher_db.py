@@ -10,6 +10,7 @@ from __future__ import annotations
 from typing import Optional
 
 from apps.common.repositories import BaseRepository
+from apps.common.enums import UserStatus
 from apps.teachers.models import TeacherProfile
 
 
@@ -19,27 +20,41 @@ class TeacherDB:
     @staticmethod
     def get_by_id(teacher_id: int) -> Optional[TeacherProfile]:
         """根据主键（= user_id）查询导师档案"""
-        return TeacherProfile.objects.filter(pk=teacher_id).first()
+        return TeacherProfile.objects.select_related("user").filter(pk=teacher_id).first()
 
     @staticmethod
     def get_by_user_id(user_id: int) -> Optional[TeacherProfile]:
         """根据 user_id 查询导师档案"""
-        return TeacherProfile.objects.filter(user_id=user_id).first()
+        return TeacherProfile.objects.select_related("user").filter(user_id=user_id).first()
 
     @staticmethod
     def get_by_teacher_number(teacher_number: str) -> Optional[TeacherProfile]:
         """根据工号查询导师档案"""
-        return TeacherProfile.objects.filter(teacher_number=teacher_number).first()
+        return TeacherProfile.objects.select_related("user").filter(teacher_number=teacher_number).first()
 
     @staticmethod
-    def list_all(limit: int = 100, offset: int = 0) -> list[TeacherProfile]:
+    def list_all(
+        limit: int = 100, offset: int = 0, active_only: bool = False,
+    ) -> list[TeacherProfile]:
         """查询导师列表（分页，按 user_id 降序）"""
-        return list(TeacherProfile.objects.order_by("-user_id")[offset : offset + limit])
+        queryset = TeacherProfile.objects.select_related("user")
+        if active_only:
+            queryset = queryset.filter(
+                user__status=UserStatus.ACTIVE.value,
+                user__is_active=True,
+            )
+        return list(queryset.order_by("-user_id")[offset : offset + limit])
 
     @staticmethod
-    def count_all() -> int:
+    def count_all(active_only: bool = False) -> int:
         """查询导师总数（不含已软删除档案）"""
-        return TeacherProfile.objects.count()
+        queryset = TeacherProfile.objects.all()
+        if active_only:
+            queryset = queryset.filter(
+                user__status=UserStatus.ACTIVE.value,
+                user__is_active=True,
+            )
+        return queryset.count()
 
     @staticmethod
     def create(
@@ -80,9 +95,9 @@ class TeacherDB:
 
     @staticmethod
     def delete(teacher_id: int) -> int:
-        """软删除导师档案（保留历史外键关系），返回受影响行数"""
+        """物理删除导师档案；已有业务引用时拒绝删除。"""
         instance = TeacherDB.get_by_id(teacher_id)
         if instance is None:
             return 0
-        BaseRepository(TeacherProfile).soft_delete(instance)
+        BaseRepository(TeacherProfile).hard_delete(instance)
         return 1

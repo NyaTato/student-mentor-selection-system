@@ -6,30 +6,31 @@ import {
   List,
   Reading,
   User,
-  UserFilled,
 } from '@element-plus/icons-vue'
 import { useTeacherStore } from '@/stores/teacher'
+import { useAuthStore } from '@/stores/auth'
 import BaseLayout from './BaseLayout.vue'
 import NavItem from '@/components/base/NavItem.vue'
-import NavBrand from '@/components/base/NavBrand.vue'
+import SchoolBrand from '@/components/base/SchoolBrand.vue'
+import UserIdentityChip from '@/components/base/UserIdentityChip.vue'
 import NavDivider from '@/components/base/NavDivider.vue'
 import NavLogout from '@/components/base/NavLogout.vue'
 import AcademicYearSelector from '@/components/base/AcademicYearSelector.vue'
 
 const teacherStore = useTeacherStore()
+const authStore = useAuthStore()
 </script>
 
 <template>
   <BaseLayout>
     <template #header>
-      <AcademicYearSelector variant="display" />
+      <div class="header-context">
+        <AcademicYearSelector variant="display" />
+        <UserIdentityChip :name="teacherStore.currentTeacher?.name || authStore.user?.name || ''" :role="authStore.user?.role ?? ''" />
+      </div>
     </template>
     <template #sidebar>
-      <NavBrand
-        :name="teacherStore.currentTeacher?.name ?? ''"
-        :subtitle="teacherStore.currentTeacher?.title ?? ''"
-        :icon="UserFilled"
-      />
+      <SchoolBrand />
 
       <NavItem to="/teacher/dashboard" label="首页" :icon="HomeFilled" />
       <NavItem to="/teacher/applications" label="申请列表" :icon="List" />

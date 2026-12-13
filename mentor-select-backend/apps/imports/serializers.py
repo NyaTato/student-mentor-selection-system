@@ -14,6 +14,17 @@ class ImportTaskSerializer(serializers.ModelSerializer):
     triggered_by_name = serializers.CharField(
         source="triggered_by.username", read_only=True
     )
+    retry_available = serializers.SerializerMethodField()
+
+    def get_retry_available(self, obj):
+        from apps.common.enums import ImportTaskStatus
+        if obj.status != ImportTaskStatus.FAILED.value:
+            return False
+        from apps.durable_tasks.models import DurableTask, TaskState
+        status = DurableTask.objects.filter(
+            task_type="excel_import", payload__import_task_id=obj.pk,
+        ).order_by("-id").values_list("status", flat=True).first()
+        return status == TaskState.FAILED
 
     class Meta:
         model = ImportTask
@@ -24,6 +35,7 @@ class ImportTaskSerializer(serializers.ModelSerializer):
             "role_display",
             "status",
             "status_display",
+            "retry_available",
             "file_name",
             "file_size",
             "total_rows",
@@ -84,8 +96,9 @@ class ExcelUploadSerializer(serializers.Serializer):
     """Excel 上传参数校验"""
 
     file = serializers.FileField(required=True, help_text="Excel 文件(.xlsx)")
-    role = serializers.IntegerField(required=True, help_text="角色: 1=学生, 2=导师, 3=管理员")
+    role = serializers.IntegerField(required=True, help_text="导入类型: 1=学生, 2=导师, 3=管理员, 4=学生与导师")
     academic_year = serializers.IntegerField(required=True, help_text="学年 ID")
+    preview_token = serializers.CharField(required=False, allow_blank=True, write_only=True)
 
     def validate_role(self, value):
         from apps.common.enums import UserRole
@@ -94,8 +107,9 @@ class ExcelUploadSerializer(serializers.Serializer):
             UserRole.STUDENT.value,
             UserRole.TEACHER.value,
             UserRole.ADMIN.value,
+            4,
         ):
-            raise serializers.ValidationError("角色必须是 1(学生)、2(导师) 或 3(管理员)")
+            raise serializers.ValidationError("导入类型必须是 1(学生)、2(导师)、3(管理员) 或 4(学生与导师)")
         return value
 
     def validate_file(self, value):

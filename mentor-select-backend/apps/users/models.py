@@ -27,6 +27,8 @@ class User(AbstractUser):
     )
     deleted_at = models.DateTimeField("删除时间", null=True, blank=True)
     version = models.PositiveIntegerField("乐观锁版本", default=1)
+    # Incremented on logout, password changes, and account status transitions.
+    auth_token_version = models.PositiveIntegerField("认证令牌版本", default=1)
     created_at = models.DateTimeField("创建时间", auto_now_add=True)
     updated_at = models.DateTimeField("更新时间", auto_now=True)
 

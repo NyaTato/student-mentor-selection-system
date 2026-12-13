@@ -8,6 +8,7 @@ import AppCard from '@/components/base/AppCard.vue'
 import AppButton from '@/components/base/AppButton.vue'
 import StudentStatusCard from '@/components/base/StudentStatusCard.vue'
 import AnnouncementCard from '@/components/base/AnnouncementCard.vue'
+import CampusDashboardHeader from '@/components/base/CampusDashboardHeader.vue'
 
 const studentStore = useStudentStore()
 const systemStateStore = useSystemStateStore()
@@ -34,7 +35,7 @@ const quickActions = computed<QuickAction[]>(() => {
   const state = studentStore.systemState
   if (state === SystemState.FIRST_ROUND_OPEN) {
     return [
-      { label: '填报志愿', path: '/student/first-round/apply' },
+      { label: '选择导师', path: '/student/teachers' },
       { label: '导师列表', path: '/student/teachers' },
     ]
   }
@@ -67,8 +68,11 @@ function navigate(path: string) {
 
 <template>
   <div class="page-container">
-    <h1 class="page-title">学生首页</h1>
-    <p class="page-description">展示系统状态、个人状态、公告和快捷入口</p>
+    <CampusDashboardHeader
+      eyebrow="STUDENT WORKSPACE"
+      title="我的双选"
+      description="学生导师双选 · 当前进度与下一步"
+    />
 
     <div class="dashboard">
       <!-- 主区域 -->
@@ -84,14 +88,14 @@ function navigate(path: string) {
         <!-- 学生状态卡片 -->
         <section class="section">
           <h2 class="section-title">我的状态</h2>
-          <StudentStatusCard :status="studentStore.studentStatus" />
+          <StudentStatusCard v-if="student" :status="studentStore.studentStatus" />
         </section>
 
         <!-- 基础信息区 -->
         <section class="section">
           <h2 class="section-title">基础信息</h2>
           <AppCard variant="default">
-            <div class="info-grid">
+            <div v-if="student" class="info-grid">
               <div class="info-item">
                 <span class="info-label">姓名</span>
                 <span class="info-value">{{ student.name }}</span>
@@ -109,6 +113,7 @@ function navigate(path: string) {
                 <span class="info-value">{{ student.department }}</span>
               </div>
             </div>
+            <p v-else class="info-loading" role="status">个人资料加载中…</p>
           </AppCard>
         </section>
 
@@ -148,7 +153,8 @@ function navigate(path: string) {
 
 <style scoped>
 .page-container {
-  max-width: 1100px;
+  width: 100%;
+  max-width: none;
 }
 
 .page-title {

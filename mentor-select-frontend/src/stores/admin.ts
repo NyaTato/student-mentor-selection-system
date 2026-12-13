@@ -1,21 +1,17 @@
 import { defineStore } from 'pinia'
-import { computed } from 'vue'
+import { computed, ref } from 'vue'
 import { storeToRefs } from 'pinia'
 import {
   SystemState,
-  UserRole,
   ApplicationStatus,
   AccountStatus,
   LogType,
   AutoAssignmentStatus,
-  ImportTaskStatus,
-  ImportRowStatus,
   type StudentInfo,
   type TeacherInfo,
   type AdminInfo,
   type Announcement,
   type LogEntry,
-  type ImportTask,
   type ImportLog,
   type SystemStateSchedule,
 } from '@/types'
@@ -45,22 +41,29 @@ import {
   enableUserApi,
   batchSetQuotaApi,
   manualAssignApi,
+  previewAutoAssignApi,
   runAutoAssignApi,
   revokeAutoAssignApi,
+  uploadExcelApi,
+  resetPasswordApi,
+  batchSetUserStatusApi,
   createAcademicYearApi,
   activateAcademicYearApi,
   closeAcademicYearApi,
   type UpdateScheduleBody,
+  type AutoAssignPreviewResult,
 } from '@/api/write-api'
 import {
   refreshSystemState,
   refreshStudents,
-  refreshTeachers,
+  refreshTeachersWithAccountStatus,
   refreshAdmins,
   refreshAnnouncements,
   refreshAdmissions,
   refreshAutoAssignmentLogs,
   refreshTeacherDirectory,
+  refreshImportTasks,
+  refreshImportLogs,
 } from '@/api/data-loader'
 
 export const useAdminStore = defineStore('admin', () => {
@@ -102,7 +105,9 @@ export const useAdminStore = defineStore('admin', () => {
     [SystemState.FINISHED]: '结束',
   }
 
-  const currentStateLabel = computed(() => stateLabel[systemState.value])
+  const currentStateLabel = computed(() =>
+    currentAcademicYearId.value > 0 ? stateLabel[systemState.value] : '未配置学年',
+  )
 
   /* 状态推进顺序（PROJECT.md 4.2 — 含 AUTO_ASSIGN） */
   const stateOrder: SystemState[] = [
@@ -127,15 +132,25 @@ export const useAdminStore = defineStore('admin', () => {
     return stateOrder[idx - 1]
   })
 
-  const canAdvanceState = computed(() => nextState.value !== null)
-  const canRollbackState = computed(() => previousState.value !== null)
+  const canAdvanceState = computed(() => currentAcademicYearId.value > 0 && nextState.value !== null)
+  const canRollbackState = computed(() => currentAcademicYearId.value > 0 && previousState.value !== null)
+  const stateTransitionError = ref('')
 
   /* ========== 状态推进（PROJECT.md 4.2） ========== */
   async function advanceState(): Promise<boolean> {
-    if (!nextState.value) return false
+    stateTransitionError.value = ''
+    if (currentAcademicYearId.value <= 0) {
+      stateTransitionError.value = '请先创建并选择学年，再推进系统阶段。'
+      return false
+    }
+    if (!nextState.value) {
+      stateTransitionError.value = '系统已处于最后阶段，无法继续推进。'
+      return false
+    }
     /* 前置条件校验（PROJECT.md 4.2） */
     if (systemState.value === SystemState.INIT) {
       if (teachers.value.length === 0 || students.value.length === 0) {
+        stateTransitionError.value = '至少需要一名已登记导师和一名学生后才能开启第一轮。'
         return false
       }
     }
@@ -148,12 +163,16 @@ export const useAdminStore = defineStore('admin', () => {
       stateHistory.value = history
       return true
     } catch (err) {
+      stateTransitionError.value = err instanceof Error
+        ? err.message
+        : '状态推进失败，请检查系统状态与待审核申请。'
       return false
     }
   }
 
   /* ========== 状态回退（PROJECT.md 4.5 / R12-01 ~ R12-08） ========== */
   async function rollbackState(reason: string): Promise<boolean> {
+    if (currentAcademicYearId.value <= 0) return false
     if (!previousState.value) return false
     /* R12-03：回退原因必填，最少 10 字符 */
     if (!reason || reason.trim().length < 10) return false
@@ -172,6 +191,7 @@ export const useAdminStore = defineStore('admin', () => {
 
   /* ========== 自动时间切换（PROJECT.md 4.4 / R13-01 ~ R13-08） ========== */
   async function updateSchedule(data: Partial<SystemStateSchedule>): Promise<boolean> {
+    if (currentAcademicYearId.value <= 0) return false
     try {
       const body: UpdateScheduleBody = {
         academic_year: currentAcademicYearId.value,
@@ -194,6 +214,7 @@ export const useAdminStore = defineStore('admin', () => {
   }
 
   async function toggleAutoSwitch(enabled: boolean): Promise<boolean> {
+    if (currentAcademicYearId.value <= 0) return false
     try {
       await toggleAutoScheduleApi({ academic_year: currentAcademicYearId.value, enabled })
       const yearId = currentAcademicYearId.value
@@ -236,7 +257,7 @@ export const useAdminStore = defineStore('admin', () => {
   /* ========== 学生管理（v2 — 一次性创建 User + Student，password 必填） ========== */
   async function addStudent(
     data: Omit<StudentInfo, 'id' | 'role'> & { password: string },
-  ): Promise<{ success: boolean; generatedPassword?: string | null }> {
+  ): Promise<{ success: boolean; generatedPassword?: string | null; error?: string; warning?: string }> {
     try {
       await createStudentApi({
         username: data.username,
@@ -248,13 +269,17 @@ export const useAdminStore = defineStore('admin', () => {
         department: data.department,
         phone: data.phone,
       })
-      students.value = (await refreshStudents()).map((s) => ({
+    } catch (err) {
+      return { success: false, error: err instanceof Error ? err.message : '新增学生失败，请检查信息后重试' }
+    }
+    try {
+      students.value = (await refreshStudents(true)).map((s) => ({
         ...s,
-        status: AccountStatus.ACTIVE,
+        status: s.status ?? AccountStatus.DISABLED,
       }))
       return { success: true, generatedPassword: null }
     } catch (err) {
-      return { success: false }
+      return { success: true, generatedPassword: null, warning: '学生已新增，但列表刷新失败，请手动刷新确认' }
     }
   }
 
@@ -270,9 +295,9 @@ export const useAdminStore = defineStore('admin', () => {
         class_name: data.grade,
         department: data.department,
       })
-      students.value = (await refreshStudents()).map((s) => ({
+      students.value = (await refreshStudents(true)).map((s) => ({
         ...s,
-        status: AccountStatus.ACTIVE,
+        status: s.status ?? AccountStatus.DISABLED,
       }))
       return true
     } catch (err) {
@@ -280,23 +305,17 @@ export const useAdminStore = defineStore('admin', () => {
     }
   }
 
-  /* R5-03 / BC-07：已关联申请或录取记录的账号不允许物理删除，只能禁用 */
+  /* 删除只调用物理删除接口；后端外键约束负责保护业务历史。 */
   async function deleteStudent(id: number): Promise<boolean> {
-    /* hasData 信息性检查 — 后端决定是否物理删除或禁用 */
-    const hasData =
-      applications.value.some((a) => a.studentId === id) ||
-      admissions.value.some((a) => a.studentId === id)
-    if (hasData) {
-    }
     try {
       const student = students.value.find((s) => s.id === id)
       if (!student?.studentPk) {
         return false
       }
       await deleteStudentApi(student.studentPk)
-      students.value = (await refreshStudents()).map((s) => ({
+      students.value = (await refreshStudents(true)).map((s) => ({
         ...s,
-        status: AccountStatus.ACTIVE,
+        status: s.status ?? AccountStatus.DISABLED,
       }))
       return true
     } catch (err) {
@@ -311,9 +330,9 @@ export const useAdminStore = defineStore('admin', () => {
       } else {
         await enableUserApi(id)
       }
-      students.value = (await refreshStudents()).map((s) => ({
+      students.value = (await refreshStudents(true)).map((s) => ({
         ...s,
-        status: AccountStatus.ACTIVE,
+        status: s.status ?? AccountStatus.DISABLED,
       }))
       return true
     } catch (err) {
@@ -324,7 +343,11 @@ export const useAdminStore = defineStore('admin', () => {
   /* ========== 导师管理（v2 — 一次性创建 User + Teacher，password 必填） ========== */
   async function addTeacher(
     data: Omit<TeacherInfo, 'id' | 'role'> & { password: string },
-  ): Promise<{ success: boolean; generatedPassword?: string | null }> {
+  ): Promise<{ success: boolean; generatedPassword?: string | null; error?: string; warning?: string }> {
+    const academicYearId = currentAcademicYearId.value
+    if (data.maxQuota > 0 && !academicYearId) {
+      return { success: false, error: '当前没有可用学年，无法设置导师名额' }
+    }
     try {
       await createTeacherApi({
         username: data.username,
@@ -334,18 +357,26 @@ export const useAdminStore = defineStore('admin', () => {
         college: data.department,
         title: data.title,
         research_area: data.researchArea,
+        responsible_majors: data.responsibleMajors,
         profile: data.profile,
         graduation_direction: data.projectDirection,
         thesis_topic: data.researchTopics,
         student_requirement: data.requirements,
+        ...(academicYearId
+          ? { academic_year: academicYearId, max_quota: data.maxQuota }
+          : {}),
       })
-      teachers.value = (await refreshTeachers(currentAcademicYearId.value)).map((t) => ({
+    } catch (err) {
+      return { success: false, error: err instanceof Error ? err.message : '新增导师失败，请检查信息后重试' }
+    }
+    try {
+      teachers.value = (await refreshTeachersWithAccountStatus(currentAcademicYearId.value)).map((t) => ({
         ...t,
-        status: AccountStatus.ACTIVE,
+        status: t.status ?? AccountStatus.DISABLED,
       }))
       return { success: true, generatedPassword: null }
     } catch (err) {
-      return { success: false }
+      return { success: true, generatedPassword: null, warning: '导师已新增，但列表刷新失败，请手动刷新确认' }
     }
   }
 
@@ -356,17 +387,19 @@ export const useAdminStore = defineStore('admin', () => {
         return false
       }
       await updateTeacherApi(teacher.teacherPk, {
+        name: data.name,
         college: data.department,
         title: data.title,
         research_area: data.researchArea,
+        responsible_majors: data.responsibleMajors,
         profile: data.profile,
         graduation_direction: data.projectDirection,
         thesis_topic: data.researchTopics,
         student_requirement: data.requirements,
       })
-      teachers.value = (await refreshTeachers(currentAcademicYearId.value)).map((t) => ({
+      teachers.value = (await refreshTeachersWithAccountStatus(currentAcademicYearId.value)).map((t) => ({
         ...t,
-        status: AccountStatus.ACTIVE,
+        status: t.status ?? AccountStatus.DISABLED,
       }))
       return true
     } catch (err) {
@@ -381,9 +414,9 @@ export const useAdminStore = defineStore('admin', () => {
         academic_year: currentAcademicYearId.value,
         quotas: [{ teacher_id: id, max_quota: maxQuota }],
       })
-      teachers.value = (await refreshTeachers(currentAcademicYearId.value)).map((t) => ({
+      teachers.value = (await refreshTeachersWithAccountStatus(currentAcademicYearId.value)).map((t) => ({
         ...t,
-        status: AccountStatus.ACTIVE,
+        status: t.status ?? AccountStatus.DISABLED,
       }))
       return true
     } catch (err) {
@@ -391,22 +424,23 @@ export const useAdminStore = defineStore('admin', () => {
     }
   }
 
+  async function refreshTeacherRecords(): Promise<void> {
+    teachers.value = (await refreshTeachersWithAccountStatus(currentAcademicYearId.value)).map((teacher) => ({
+      ...teacher,
+      status: teacher.status ?? AccountStatus.DISABLED,
+    }))
+  }
+
   async function deleteTeacher(id: number): Promise<boolean> {
-    /* hasData 信息性检查 — 后端决定是否物理删除或禁用 */
-    const hasData =
-      applications.value.some((a) => a.teacherId === id) ||
-      admissions.value.some((a) => a.teacherId === id)
-    if (hasData) {
-    }
     try {
       const teacher = teachers.value.find((t) => t.id === id)
       if (!teacher?.teacherPk) {
         return false
       }
       await deleteTeacherApi(teacher.teacherPk)
-      teachers.value = (await refreshTeachers(currentAcademicYearId.value)).map((t) => ({
+      teachers.value = (await refreshTeachersWithAccountStatus(currentAcademicYearId.value)).map((t) => ({
         ...t,
-        status: AccountStatus.ACTIVE,
+        status: t.status ?? AccountStatus.DISABLED,
       }))
       return true
     } catch (err) {
@@ -421,9 +455,9 @@ export const useAdminStore = defineStore('admin', () => {
       } else {
         await enableUserApi(id)
       }
-      teachers.value = (await refreshTeachers(currentAcademicYearId.value)).map((t) => ({
+      teachers.value = (await refreshTeachersWithAccountStatus(currentAcademicYearId.value)).map((t) => ({
         ...t,
-        status: AccountStatus.ACTIVE,
+        status: t.status ?? AccountStatus.DISABLED,
       }))
       return true
     } catch (err) {
@@ -431,21 +465,43 @@ export const useAdminStore = defineStore('admin', () => {
     }
   }
 
+  async function batchSetAccountStatus(
+    userIds: number[],
+    status: AccountStatus.ACTIVE | AccountStatus.DISABLED,
+  ) {
+    const apiStatus = status === AccountStatus.ACTIVE ? 1 : 2
+    const result = await batchSetUserStatusApi({ user_ids: userIds, status: apiStatus })
+    const updatedIds = new Set(
+      result.results.filter((row) => row.status === 'updated').map((row) => row.user_id),
+    )
+    students.value = students.value.map((student) =>
+      updatedIds.has(student.id) ? { ...student, status } : student,
+    )
+    teachers.value = teachers.value.map((teacher) =>
+      updatedIds.has(teacher.id) ? { ...teacher, status } : teacher,
+    )
+    return result
+  }
+
 
   /* ========== 管理员管理（v2 — 一次性创建 User + Admin，password 必填） ========== */
   async function addAdmin(
     data: Omit<AdminInfo, 'id' | 'role'> & { password: string },
-  ): Promise<{ success: boolean; generatedPassword?: string | null }> {
+  ): Promise<{ success: boolean; generatedPassword?: string | null; error?: string; warning?: string }> {
     try {
       await createAdminApi({
         username: data.username,
         password: data.password,
         name: data.name,
       })
+    } catch (err) {
+      return { success: false, error: err instanceof Error ? err.message : '新增管理员失败，请检查信息后重试' }
+    }
+    try {
       admins.value = await refreshAdmins()
       return { success: true, generatedPassword: null }
     } catch (err) {
-      return { success: false }
+      return { success: true, generatedPassword: null, warning: '管理员已新增，但列表刷新失败，请手动刷新确认' }
     }
   }
 
@@ -609,6 +665,55 @@ export const useAdminStore = defineStore('admin', () => {
 
   /* ========== 自动分配（PROJECT.md 3.5 / R10-01 ~ R10-11） ========== */
 
+  const autoAssignmentTeamGuard = ref<{
+    yearId: number | null
+    loading: boolean
+    error: string
+    blocked: boolean
+    pendingTeamCount: number
+    message: string
+    teams: AutoAssignPreviewResult['team_issues']
+  }>({ yearId: null, loading: false, error: '', blocked: false, pendingTeamCount: 0, message: '', teams: [] })
+  let teamGuardRequest = 0
+
+  async function refreshAutoAssignmentTeamGuard(): Promise<boolean> {
+    const yearId = currentAcademicYearId.value
+    const requestId = ++teamGuardRequest
+    autoAssignmentTeamGuard.value = {
+      ...autoAssignmentTeamGuard.value,
+      yearId,
+      loading: true,
+      error: '',
+    }
+    try {
+      const result = await previewAutoAssignApi({ academic_year: yearId })
+      if (requestId !== teamGuardRequest || yearId !== currentAcademicYearId.value) return false
+      autoAssignmentTeamGuard.value = {
+        yearId,
+        loading: false,
+        error: '',
+        blocked: result.team_assignment_blocked,
+        pendingTeamCount: result.pending_team_count,
+        message: result.team_block_message,
+        teams: result.team_issues,
+      }
+      return true
+    } catch {
+      if (requestId === teamGuardRequest) {
+        autoAssignmentTeamGuard.value = {
+          yearId,
+          loading: false,
+          error: '无法读取队伍分配状态，请刷新后重试。',
+          blocked: false,
+          pendingTeamCount: 0,
+          message: '',
+          teams: [],
+        }
+      }
+      return false
+    }
+  }
+
   /* 预览自动分配：返回预计可分配数量 + 前 5 名可分配导师 */
   const autoAssignPreview = computed(() => {
     const unmatched = getUnmatchedStudents()
@@ -633,6 +738,16 @@ export const useAdminStore = defineStore('admin', () => {
       assignableCount: Math.min(unmatched.length, totalRemaining),
       totalRemaining,
       isInsufficient: totalRemaining < unmatched.length,
+      teamAssignmentBlocked:
+        autoAssignmentTeamGuard.value.yearId !== currentAcademicYearId.value ||
+        autoAssignmentTeamGuard.value.loading ||
+        Boolean(autoAssignmentTeamGuard.value.error) ||
+        autoAssignmentTeamGuard.value.blocked,
+      teamGuardLoading: autoAssignmentTeamGuard.value.loading,
+      teamGuardError: autoAssignmentTeamGuard.value.error,
+      pendingTeamCount: autoAssignmentTeamGuard.value.pendingTeamCount,
+      teamBlockMessage: autoAssignmentTeamGuard.value.message,
+      teamIssues: autoAssignmentTeamGuard.value.teams,
       topTeachers: sorted.slice(0, 5),
       allTeachers: sorted,
     }
@@ -652,10 +767,18 @@ export const useAdminStore = defineStore('admin', () => {
   async function executeAutoAssign(): Promise<{
     success: boolean
     logId: number | null
+    taskId?: number | null
     message: string
   }> {
     if (isAutoAssignRunning.value) {
       return { success: false, logId: null, message: '已有自动分配任务正在运行' }
+    }
+    if (autoAssignPreview.value.teamAssignmentBlocked) {
+      return {
+        success: false,
+        logId: null,
+        message: autoAssignPreview.value.teamGuardError || autoAssignPreview.value.teamBlockMessage || '请先读取并处理未完成的队伍分配状态',
+      }
     }
     const preview = autoAssignPreview.value
     if (preview.totalCandidates === 0) {
@@ -666,13 +789,17 @@ export const useAdminStore = defineStore('admin', () => {
         academic_year: currentAcademicYearId.value,
       })
       const yearId = currentAcademicYearId.value
-      admissions.value = await refreshAdmissions(yearId)
       autoAssignmentLogs.value = await refreshAutoAssignmentLogs(yearId)
+      const logId = res.log_id ?? null
+      if (res.task_id) {
+        return { success: true, logId: null, taskId: res.task_id,
+          message: `自动分配任务 #${res.task_id} 已排队，结果会在任务完成后更新` }
+      }
+      admissions.value = await refreshAdmissions(yearId)
       const { systemState: newState, schedule, history } = await refreshSystemState(yearId)
       systemState.value = newState
       if (schedule) systemStateSchedule.value = schedule
       stateHistory.value = history
-      const logId = res.log_id ?? null
       const assigned = res.assigned_count ?? 0
       const failed = res.failed_count ?? 0
       return {
@@ -681,7 +808,12 @@ export const useAdminStore = defineStore('admin', () => {
         message: `自动分配完成：成功 ${assigned} 人，失败 ${failed} 人`,
       }
     } catch (err) {
-      return { success: false, logId: null, message: '自动分配执行失败' }
+      const error = err as { response?: { data?: { message?: string; detail?: string } }; message?: string }
+      return {
+        success: false,
+        logId: null,
+        message: error.response?.data?.message || error.response?.data?.detail || error.message || '自动分配执行失败',
+      }
     }
   }
 
@@ -759,129 +891,31 @@ export const useAdminStore = defineStore('admin', () => {
     }
   }
 
-  /* ========== Excel 导入（PROJECT.md 7.13 / R11-01 ~ R11-10） ========== */
-  /* R11-07：异步处理，立即返回任务 ID */
-  function createImportTask(
-    role: UserRole,
-    fileName: string,
-    fileSize: number,
-    rows: Array<Record<string, string>>,
-  ): number {
-    const id = Math.max(0, ...importTasks.value.map((t) => t.id)) + 1
-    const now = new Date().toISOString()
-    /* 同步处理 Mock — 实际后端会异步 */
-    let successCount = 0
-    let failureCount = 0
-    const newLogs: ImportLog[] = []
-    rows.forEach((row, idx) => {
-      const logId = Math.max(0, ...importLogs.value.map((l) => l.id)) + 1 + idx
-      const username = row.username ?? ''
-      /* R11-06：重复 username 跳过 */
-      const exists =
-        students.value.some((s) => s.username === username) ||
-        teachers.value.some((t) => t.username === username) ||
-        admins.value.some((a) => a.username === username)
-      if (exists || !username) {
-        failureCount++
-        newLogs.push({
-          id: logId,
-          taskId: id,
-          rowNumber: idx + 1,
-          rowData: JSON.stringify(row),
-          status: ImportRowStatus.FAILED,
-          failReason: !username ? '用户名不能为空' : `用户名 ${username} 已存在，跳过该行`,
-          createdAt: now,
-        })
-        return
-      }
-      /* 实际写入 */
-      if (role === UserRole.STUDENT) {
-        const newId = Math.max(0, ...students.value.map((s) => s.id)) + 1
-        students.value.push({
-          id: newId,
-          username,
-          name: row.name ?? '',
-          role: UserRole.STUDENT,
-          studentId: row.studentId ?? username,
-          major: row.major ?? '',
-          grade: row.grade ?? '',
-          department: row.department ?? '',
-          phone: row.phone ?? '',
-          status: AccountStatus.ACTIVE,
-        })
-      } else if (role === UserRole.TEACHER) {
-        const newId = Math.max(100, ...teachers.value.map((t) => t.id)) + 1
-        teachers.value.push({
-          id: newId,
-          username,
-          name: row.name ?? '',
-          role: UserRole.TEACHER,
-          teacherNumber: row.teacherNumber ?? `T${Date.now()}`,
-          department: row.department ?? '',
-          title: row.title ?? '',
-          researchArea: row.researchArea ?? '',
-          profile: '',
-          maxQuota: Number(row.maxQuota ?? 0),
-          currentAdmitted: 0,
-          projectDirection: '',
-          researchTopics: '',
-          requirements: '',
-          status: AccountStatus.ACTIVE,
-        })
-      } else {
-        const newId = Math.max(0, ...admins.value.map((a) => a.id)) + 1
-        admins.value.push({
-          id: newId,
-          username,
-          name: row.name ?? '',
-          role: UserRole.ADMIN,
-          createdAt: now,
-          lastLoginAt: undefined,
-        })
-      }
-      successCount++
-      newLogs.push({
-        id: logId,
-        taskId: id,
-        rowNumber: idx + 1,
-        rowData: JSON.stringify(row),
-        status: ImportRowStatus.SUCCESS,
-        failReason: null,
-        createdAt: now,
-      })
-    })
-
-    const task: ImportTask = {
-      id,
-      academicYearId: currentAcademicYearId.value,
-      role,
-      fileName,
-      fileSize,
-      status:
-        failureCount === 0
-          ? ImportTaskStatus.COMPLETED
-          : successCount === 0
-            ? ImportTaskStatus.FAILED
-            : ImportTaskStatus.PARTIALLY_COMPLETED,
-      totalRows: rows.length,
-      successCount,
-      failureCount,
-      operatorId: 1,
-      operatorName: '系统管理员',
-      createdAt: now,
-      completedAt: now,
-    }
-    importTasks.value.unshift(task)
-    importLogs.value.push(...newLogs)
-    addLog(
-      LogType.OPERATION,
-      'admin',
-      `Excel 导入${role === UserRole.STUDENT ? '学生' : role === UserRole.TEACHER ? '导师' : '管理员'}`,
-      `成功 ${successCount} / 失败 ${failureCount}`,
-    )
-    return id
+  /* Excel 导入由后端校验并逐行事务处理；本地不模拟创建账号或任务。 */
+  async function importExcel(file: File, role: number, previewToken?: string): Promise<number> {
+    const academicYearId = currentAcademicYearId.value
+    if (!academicYearId) throw new Error('请先选择有效学年')
+    const task = await uploadExcelApi({ file, role, academic_year: academicYearId, preview_token: previewToken })
+    void refreshImportTasks(academicYearId)
+      .then((tasks) => { importTasks.value = tasks })
+      .catch(() => undefined)
+    return task.id
   }
 
+  async function refreshImportHistoryForCurrentYear(): Promise<void> {
+    const academicYearId = currentAcademicYearId.value
+    if (!academicYearId) throw new Error('请先选择有效学年')
+    importTasks.value = await refreshImportTasks(academicYearId)
+  }
+
+  async function refreshImportTaskLogs(taskId: number): Promise<void> {
+    const nextLogs = await refreshImportLogs(taskId)
+    importLogs.value = [...importLogs.value.filter((log) => log.taskId !== taskId), ...nextLogs]
+  }
+
+  async function resetAccountPassword(userId: number, newPassword: string): Promise<void> {
+    await resetPasswordApi(userId, { new_password: newPassword })
+  }
   function getImportLogsByTask(taskId: number): ImportLog[] {
     return importLogs.value.filter((l) => l.taskId === taskId)
   }
@@ -965,9 +999,12 @@ export const useAdminStore = defineStore('admin', () => {
     previousState,
     canAdvanceState,
     canRollbackState,
+    stateTransitionError,
     currentAcademicYear,
     isAutoAssignRunning,
     autoAssignPreview,
+    autoAssignmentTeamGuard,
+    refreshAutoAssignmentTeamGuard,
     stats,
     unmatchedStudents,
     availableTeachers,
@@ -990,8 +1027,10 @@ export const useAdminStore = defineStore('admin', () => {
     addTeacher,
     updateTeacher,
     setTeacherQuota,
+    refreshTeacherRecords,
     deleteTeacher,
     toggleTeacherStatus,
+    batchSetAccountStatus,
     /* admins */
     addAdmin,
     updateAdmin,
@@ -1012,7 +1051,10 @@ export const useAdminStore = defineStore('admin', () => {
     closeAcademicYear,
     switchAcademicYear,
     /* excel import */
-    createImportTask,
+    importExcel,
+    refreshImportHistoryForCurrentYear,
+    refreshImportTaskLogs,
+    resetAccountPassword,
     getImportLogsByTask,
     /* logs */
     addLog,

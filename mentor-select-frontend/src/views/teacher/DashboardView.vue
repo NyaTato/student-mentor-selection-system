@@ -12,6 +12,7 @@ import EmptyState from '@/components/base/EmptyState.vue'
 import StatItem from '@/components/base/StatItem.vue'
 import { formatDateTime } from '@/composables/useFormatTime'
 import { getApplicationStatusBadge } from '@/utils/badges'
+import CampusDashboardHeader from '@/components/base/CampusDashboardHeader.vue'
 
 const teacherStore = useTeacherStore()
 const systemStateStore = useSystemStateStore()
@@ -80,10 +81,13 @@ function navigate(path: string) {
 
 <template>
   <div class="page-container">
-    <h1 class="page-title">导师首页</h1>
-    <p class="page-description">招生概况与待审核申请</p>
+    <CampusDashboardHeader
+      eyebrow="TEACHER WORKSPACE"
+      title="导师工作台"
+      description="学生导师双选 · 申请进度与招生名额"
+    />
 
-    <div class="dashboard">
+    <div v-if="teacher" class="dashboard">
       <div class="dashboard-main">
         <!-- 当前系统阶段 -->
         <AppCard variant="default">
@@ -113,9 +117,16 @@ function navigate(path: string) {
                 :tone="quota.remaining <= 0 ? 'error' : 'default'"
               />
             </AppCard>
-            <AppCard variant="compact">
-              <StatItem label="待审核申请" :value="pendingApplications" tone="warning" />
-            </AppCard>
+            <button
+              class="pending-stat-link"
+              type="button"
+              aria-label="查看待审核申请列表"
+              @click="navigate('/teacher/applications')"
+            >
+              <AppCard variant="compact">
+                <StatItem label="待审核申请" :value="pendingApplications" tone="warning" />
+              </AppCard>
+            </button>
           </div>
         </section>
 
@@ -139,6 +150,10 @@ function navigate(path: string) {
               <div class="info-item">
                 <span class="info-label">研究方向</span>
                 <span class="info-value">{{ teacher.researchArea }}</span>
+              </div>
+              <div class="info-item">
+                <span class="info-label">负责专业</span>
+                <span class="info-value">{{ (teacher.responsibleMajors ?? []).join('、') || '未设置' }}</span>
               </div>
             </div>
           </AppCard>
@@ -202,12 +217,14 @@ function navigate(path: string) {
         </AppCard>
       </aside>
     </div>
+    <p v-else role="status" class="teacher-loading">正在加载导师信息…</p>
   </div>
 </template>
 
 <style scoped>
 .page-container {
-  max-width: 1100px;
+  width: 100%;
+  max-width: none;
 }
 
 .page-title {
@@ -221,6 +238,30 @@ function navigate(path: string) {
   font-size: var(--text-body);
   color: var(--color-ink-muted);
   margin-bottom: var(--spacing-lg);
+}
+
+.teacher-loading {
+  color: var(--color-ink-muted);
+  padding: var(--spacing-md) 0;
+}
+
+.pending-stat-link {
+  display: block;
+  width: 100%;
+  min-width: 0;
+  padding: 0;
+  border: 0;
+  border-radius: var(--radius-md);
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+
+.pending-stat-link:focus-visible {
+  outline: 3px solid var(--color-primary);
+  outline-offset: 3px;
 }
 
 .dashboard {

@@ -209,3 +209,4 @@ def initialize_tracing() -> None:
         # 初始化失败不影响应用启动
         logger.error("Failed to initialize OpenTelemetry tracing: %s", e, exc_info=True)
         _initialized = True  # 标记已尝试，避免重复失败
+

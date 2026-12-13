@@ -3,6 +3,10 @@
 fixtures 由 api/tests/conftest.py 自动发现（不再 import-star 覆盖根 fixtures）。
 """
 import pytest
+from django.utils import timezone
+
+from apps.common.enums import UserRole, UserStatus
+from apps.users.models import User
 
 
 @pytest.mark.django_db
@@ -68,6 +72,32 @@ def test_create_admin_duplicate_username(api_client):
     response = api_client.post("/api/v2/admins/create", payload, format="json")
     assert response.status_code == 400
     assert response.json()["code"] == 1004
+
+
+@pytest.mark.django_db
+def test_create_admin_rejects_username_reserved_by_soft_deleted_user(api_client):
+    User.all_objects.create(
+        username="deletedadmin",
+        password="!",
+        role=UserRole.ADMIN,
+        status=UserStatus.ACTIVE,
+        is_active=True,
+        deleted_at=timezone.now(),
+    )
+
+    response = api_client.post(
+        "/api/v2/admins/create",
+        {
+            "username": "deletedadmin",
+            "password": "ValidPass123",
+            "name": "测试管理员",
+        },
+        format="json",
+    )
+
+    assert response.status_code == 400
+    assert response.json()["code"] == 1004
+    assert "用户名" in response.json()["message"]
 
 
 @pytest.mark.django_db
@@ -177,6 +207,7 @@ def test_delete_admin(api_client):
     response = api_client.delete(f"/api/v2/admins/{admin_id}/delete")
     assert response.status_code == 200
     assert response.json()["code"] == 0
+    assert not User.all_objects.filter(username="deladm").exists()
     # 查询应 404
     get_resp = api_client.get(f"/api/v2/admins/{admin_id}")
     assert get_resp.status_code == 404

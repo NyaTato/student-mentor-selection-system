@@ -9,13 +9,14 @@ python -m venv venv
 venv\Scripts\activate
 python -m pip install -r requirements-tested.txt
 copy .env.example .env
+:: 编辑 .env，填入本机开发服务配置
 python manage.py migrate
 python manage.py runserver 127.0.0.1:8000
 
 :: 后端测试
 python -m pytest apps api -q
 
-:: 前端
+:: 另开终端，从仓库根目录启动前端
 cd mentor-select-frontend
 npm ci
 copy .env.example .env.local
@@ -30,7 +31,7 @@ npm run build
 ## 2. 环境变量
 
 - 后端示例：`mentor-select-backend/.env.example`；前端示例：`mentor-select-frontend/.env.example`；
-根示例：根 `.env.example`（仅开发本地端点 + 空密码 + 占位密钥；生产示例明确不可直接使用）。
+请分别复制对应目录的模板。
 - 生产密钥由运维自行随机生成（`SECRET_KEY` ≥50 位、`JWT_SIGNING_KEY` 显式设置时 ≥32 位，
 不含 `change-me/example/insecure/default/password/todo/xxxx` 等标记），`prod.py` 启动即校验，
 不合规直接拒绝启动。不要把任何真实 `.env` 提交入库。

@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, ref } from 'vue'
 import { useAdminStore } from '@/stores/admin'
-import { SystemState } from '@/types'
+import { ApplicationStatus, SystemState } from '@/types'
 import { Check, Close } from '@element-plus/icons-vue'
 import AppButton from '@/components/base/AppButton.vue'
 import AppCard from '@/components/base/AppCard.vue'
@@ -10,6 +10,7 @@ import StateRollbackDialog from '@/components/base/StateRollbackDialog.vue'
 import StateHistoryTimeline from '@/components/base/StateHistoryTimeline.vue'
 
 const adminStore = useAdminStore()
+const hasAcademicYear = computed(() => adminStore.currentAcademicYearId > 0)
 
 /* 状态标签 & 推进顺序 — 从 store 消费（PROJECT.md 4.1，避免重复定义） */
 const stateLabels = adminStore.stateLabel
@@ -65,8 +66,11 @@ const hasStudents = computed(() => studentCount.value >= 1)
 const initPreconditionMet = computed(() => hasTeachers.value && hasStudents.value)
 
 const showInitPrecondition = computed(
-  () => adminStore.systemState === SystemState.INIT,
+  () => hasAcademicYear.value && adminStore.systemState === SystemState.INIT,
 )
+const pendingFirstRoundCount = computed(() => adminStore.currentApplications.filter(
+  (application) => application.round === 1 && application.status === ApplicationStatus.PENDING,
+).length)
 
 /* 推进按钮禁用条件 */
 const advanceDisabled = computed(() => {
@@ -104,7 +108,9 @@ const transitionRules = computed<TransitionRule[]>(() => {
     {
       from: SystemState.TEACHER_REVIEW,
       to: SystemState.SECOND_ROUND_OPEN,
-      precondition: '所有导师均已提交筛选结果',
+      precondition: pendingFirstRoundCount.value
+        ? `仍有 ${pendingFirstRoundCount.value} 条第一轮申请待审核`
+        : '第一轮申请均已处理（无待审核申请）',
     },
     {
       from: SystemState.SECOND_ROUND_OPEN,
@@ -144,7 +150,7 @@ async function handleAdvance() {
   }
   const ok = await adminStore.advanceState()
   if (!ok) {
-    alert('状态推进失败：前置条件未满足')
+    alert(`状态推进失败：${adminStore.stateTransitionError || '请检查当前阶段要求后重试。'}`)
     return
   }
   alert(`状态已推进到「${toLabel}」`)
@@ -183,8 +189,14 @@ const stateHistories = computed(() => adminStore.stateHistory)
       <p class="page-description">推进系统状态</p>
     </div>
 
+    <section v-if="!hasAcademicYear" class="section">
+      <AppCard variant="default">
+        <el-empty description="尚未配置学年。请先在学年管理中创建学年，再配置和开启业务阶段。" />
+      </AppCard>
+    </section>
+
     <!-- 当前状态卡片 -->
-    <section class="section">
+    <section v-if="hasAcademicYear" class="section">
       <h2 class="section-title">当前状态</h2>
       <AppCard variant="default">
         <div class="current-state-content">
@@ -201,7 +213,7 @@ const stateHistories = computed(() => adminStore.stateHistory)
     </section>
 
     <!-- 状态推进时间线 -->
-    <section class="section">
+    <section v-if="hasAcademicYear" class="section">
       <h2 class="section-title">状态推进时间线</h2>
       <AppCard variant="default">
         <div class="timeline">
@@ -225,7 +237,7 @@ const stateHistories = computed(() => adminStore.stateHistory)
     </section>
 
     <!-- 下一阶段卡片 -->
-    <section class="section">
+    <section v-if="hasAcademicYear" class="section">
       <h2 class="section-title">下一阶段</h2>
       <AppCard variant="default">
         <div class="next-state-content">
@@ -289,12 +301,15 @@ const stateHistories = computed(() => adminStore.stateHistory)
           <p v-if="!initPreconditionMet" class="precondition-warning">
             前置条件未满足，暂无法推进状态
           </p>
+          <p v-if="adminStore.systemState === SystemState.TEACHER_REVIEW && pendingFirstRoundCount" class="precondition-warning">
+            仍有 {{ pendingFirstRoundCount }} 条第一轮申请待审核；全部处理后才能进入第二轮。未提交志愿的学生不会阻止阶段推进。
+          </p>
         </div>
       </AppCard>
     </section>
 
     <!-- 状态转换规则表 -->
-    <section class="section">
+    <section v-if="hasAcademicYear" class="section">
       <h2 class="section-title">状态转换规则</h2>
       <AppCard variant="default">
         <div class="rules-table">
@@ -318,7 +333,7 @@ const stateHistories = computed(() => adminStore.stateHistory)
     </section>
 
     <!-- 状态变更历史 -->
-    <section class="section">
+    <section v-if="hasAcademicYear" class="section">
       <h2 class="section-title">状态变更历史</h2>
       <AppCard variant="default">
         <StateHistoryTimeline :histories="stateHistories" :state-labels="stateLabels" />
@@ -337,7 +352,8 @@ const stateHistories = computed(() => adminStore.stateHistory)
 
 <style scoped>
 .page-container {
-  max-width: 1000px;
+  width: 100%;
+  max-width: none;
 }
 
 .page-header {

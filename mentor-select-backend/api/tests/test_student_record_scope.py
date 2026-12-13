@@ -6,7 +6,7 @@
 - GET /api/v2/students/by_number/{student_number}
 - GET /api/v2/students/list
 
-期望（review-checkpoints.md 最终评审要求）：
+期望：
 - 匿名：401（IsAuthenticated）
 - 学生：仅本人可见（他人 → 404；list 只含自己）
 - 导师：仅「与自己存在真实申请或录取关系」的学生可见（无关学生 → 404；list 为空）
@@ -66,7 +66,9 @@ def _make_teacher(username: str, number: str) -> TeacherProfile:
 
 def _client_for(user: User) -> APIClient:
     client = APIClient()
-    client.credentials(HTTP_AUTHORIZATION=f"Bearer {RefreshToken.for_user(user).access_token}")
+    refresh = RefreshToken.for_user(user)
+    refresh["auth_version"] = user.auth_token_version
+    client.credentials(HTTP_AUTHORIZATION=f"Bearer {refresh.access_token}")
     return client
 
 

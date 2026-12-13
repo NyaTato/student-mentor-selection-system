@@ -9,9 +9,11 @@
 import secrets
 import time
 
+from django.db import transaction
 from rest_framework_simplejwt.exceptions import TokenError
 from rest_framework_simplejwt.serializers import TokenRefreshSerializer
 from rest_framework_simplejwt.tokens import RefreshToken
+from rest_framework_simplejwt.token_blacklist.models import OutstandingToken
 
 from apps.common.enums import UserStatus
 from apps.common.error_codes import ErrorCode
@@ -19,11 +21,15 @@ from apps.common.exceptions import (
     AuthenticationFailedError,
     BusinessException,
     NotFoundError,
+    PermissionDeniedError,
     ValidationError,
 )
 from apps.common.logger import get_logger, log_login
 from apps.common.services import BaseService
 from apps.monitoring.services import MetricsService
+from apps.users.authentication import AUTH_VERSION_CLAIM
+from apps.users.admin_safety import guard_active_admin_removal
+from apps.users.deletion import hard_delete_user_and_profile
 from apps.users.models import AdminProfile, User
 from apps.users.repositories import AdminProfileRepository, UserRepository
 
@@ -67,6 +73,11 @@ class AuthService:
             refresh = RefreshToken.for_user(user)
             refresh["role"] = user.role
             refresh["username"] = user.username
+            refresh[AUTH_VERSION_CLAIM] = user.auth_token_version
+            # for_user() creates OutstandingToken before application claims are added.
+            # Persist the final signed refresh token so the monitoring session count can
+            # verify the same auth_version that the authentication backend enforces.
+            OutstandingToken.objects.filter(jti=refresh["jti"]).update(token=str(refresh))
 
             log_login(user_id=user.id, username=username, success=True)
             logger.info("User login success: id=%s, role=%s", user.id, user.role)
@@ -88,14 +99,35 @@ class AuthService:
             MetricsService.record_login(success, time.perf_counter() - start)
 
     @classmethod
-    def logout(cls, refresh_token: str) -> None:
-        """用户登出，将 refresh token 加入黑名单"""
+    def logout(cls, refresh_token: str, expected_user_id: int | None = None) -> None:
+        """注销当前用户的 JWT 会话，并将 refresh token 加入黑名单。"""
         if not refresh_token:
             raise ValidationError("缺少 refresh token")
 
         try:
             token = RefreshToken(refresh_token)
-            token.blacklist()
+            from rest_framework_simplejwt.settings import api_settings
+
+            token_user_id = token.get(api_settings.USER_ID_CLAIM)
+            if not token_user_id:
+                raise TokenError("Refresh token has no user id")
+            if (
+                expected_user_id is not None
+                and str(token_user_id) != str(expected_user_id)
+            ):
+                raise PermissionDeniedError("不能注销其他用户的会话")
+            with transaction.atomic():
+                try:
+                    user = User.objects.select_for_update().get(pk=token_user_id)
+                except User.DoesNotExist as exc:
+                    raise TokenError("Refresh token user does not exist") from exc
+                if token.get(AUTH_VERSION_CLAIM) != user.auth_token_version:
+                    raise TokenError("Refresh token has been revoked")
+                token.blacklist()
+                user.auth_token_version += 1
+                user.save(update_fields=["auth_token_version", "updated_at"])
+        except PermissionDeniedError:
+            raise
         except TokenError as exc:
             raise ValidationError(
                 "refresh token 无效或已过期",
@@ -111,7 +143,7 @@ class AuthService:
 
         返回 {access, refresh}
 
-        实现要点（review-checkpoints.md 最终评审要求）：
+        实现要点：
         1. 先做**账号可用性前置校验**（存在 / 未删除 / 启用 / is_active），
            账号被禁用或删除后，旧 refresh token 立即不可用；
         2. 再交给 SimpleJWT 的 ``TokenRefreshSerializer`` 处理，
@@ -127,8 +159,11 @@ class AuthService:
         if not refresh_token:
             raise ValidationError("缺少 refresh token")
 
-        user_id = cls._user_id_from_refresh(refresh_token)
-        cls._assert_user_can_refresh(user_id)
+        user_id, token = cls._user_id_from_refresh(refresh_token)
+        user = cls._assert_user_can_refresh(user_id)
+        if token.get(AUTH_VERSION_CLAIM) != user.auth_token_version:
+            MetricsService.record_jwt_expiry()
+            raise AuthenticationFailedError("refresh token 已失效")
 
         serializer = TokenRefreshSerializer(data={"refresh": refresh_token})
         try:
@@ -141,6 +176,10 @@ class AuthService:
             ) from exc
 
         data = serializer.validated_data
+        rotated_refresh = RefreshToken(data.get("refresh", refresh_token))
+        OutstandingToken.objects.filter(jti=rotated_refresh["jti"]).update(
+            token=str(rotated_refresh)
+        )
         MetricsService.record_jwt_refresh()
         return {
             "access": data["access"],
@@ -149,7 +188,7 @@ class AuthService:
         }
 
     @classmethod
-    def _user_id_from_refresh(cls, refresh_token: str) -> int:
+    def _user_id_from_refresh(cls, refresh_token: str) -> tuple[int, RefreshToken]:
         """从 refresh token 中解析用户 ID（不校验业务状态）"""
         from rest_framework_simplejwt.settings import api_settings
 
@@ -164,10 +203,10 @@ class AuthService:
         user_id = token.get(api_settings.USER_ID_CLAIM)
         if not user_id:
             raise AuthenticationFailedError("refresh token 缺少用户标识")
-        return user_id
+        return user_id, token
 
     @classmethod
-    def _assert_user_can_refresh(cls, user_id: int) -> None:
+    def _assert_user_can_refresh(cls, user_id: int) -> User:
         """校验 token 对应的账号当前仍可刷新（存在 / 未删除 / 启用 / is_active）
 
         查询经 ``UserRepository``（SoftDeleteUserManager 默认过滤软删除用户）。
@@ -181,6 +220,7 @@ class AuthService:
             != UserStatus.ACTIVE.value
         ):
             raise AuthenticationFailedError("账号已被禁用，无法刷新令牌")
+        return user
 
 
 class UserService(BaseService):
@@ -239,6 +279,7 @@ class UserService(BaseService):
         """
         return f"Mentor@{secrets.token_urlsafe(12)}"
 
+    @transaction.atomic
     def update(self, pk: int, validated_data: dict) -> User:
         """更新用户
 
@@ -246,6 +287,13 @@ class UserService(BaseService):
         - 若提供 username，校验唯一性（排除自身）
         - 若提供 status，同步 is_active（SimpleJWT 依据 is_active 校验 token）
         """
+        if "role" in validated_data or "status" in validated_data:
+            guard_active_admin_removal(
+                pk,
+                next_role=validated_data.get("role"),
+                next_status=validated_data.get("status"),
+            )
+
         user = self.repository.get_with_profile(pk)
 
         new_username = validated_data.get("username")
@@ -256,6 +304,8 @@ class UserService(BaseService):
                     code=ErrorCode.USER_EXISTS,
                 )
 
+        original_role = user.role
+        original_status = user.status
         password = validated_data.pop("password", None)
         for attr, value in validated_data.items():
             setattr(user, attr, value)
@@ -266,6 +316,12 @@ class UserService(BaseService):
 
         if password:
             user.set_password(password)
+        if (
+            password
+            or user.role != original_role
+            or user.status != original_status
+        ):
+            user.auth_token_version += 1
         # 乐观锁版本 +1
         if hasattr(user, "version"):
             user.version = (user.version or 0) + 1
@@ -273,16 +329,13 @@ class UserService(BaseService):
         logger.info("User updated: id=%s", user.id)
         return user
 
+    @transaction.atomic
     def delete(self, pk: int) -> User:
-        """软删除用户"""
+        """物理删除用户和角色档案；有关联业务或审计记录时拒绝删除。"""
+        guard_active_admin_removal(pk, delete=True)
         user = self.repository.get_with_profile(pk)
-        from django.utils import timezone
-
-        user.deleted_at = timezone.now()
-        if hasattr(user, "version"):
-            user.version = (user.version or 0) + 1
-        user.save(update_fields=["deleted_at", "version", "updated_at"])
-        logger.info("User soft deleted: id=%s", user.id)
+        hard_delete_user_and_profile(user)
+        logger.info("User deleted: id=%s", user.id)
         return user
 
     def change_password(self, pk: int, old_password: str, new_password: str) -> None:
@@ -294,36 +347,51 @@ class UserService(BaseService):
                 code=ErrorCode.PASSWORD_INCORRECT,
             )
         user.set_password(new_password)
+        user.auth_token_version += 1
         if hasattr(user, "version"):
             user.version = (user.version or 0) + 1
-        user.save(update_fields=["password", "version", "updated_at"])
+        user.save(
+            update_fields=[
+                "password", "version", "auth_token_version", "updated_at"
+            ]
+        )
         logger.info("User password changed: id=%s", user.id)
 
     def disable(self, pk: int) -> User:
         """禁用用户
 
-        同步设置 is_active=False，使 SimpleJWT 立即拒绝该用户的现有 token。
+        同步设置 is_active=False 并递增令牌版本，使旧 JWT 不能在重新启用后复活。
         """
         user = self.repository.get_with_profile(pk)
         user.status = UserStatus.DISABLED.value
         user.is_active = False
+        user.auth_token_version += 1
         if hasattr(user, "version"):
             user.version = (user.version or 0) + 1
-        user.save(update_fields=["status", "is_active", "version", "updated_at"])
+        user.save(
+            update_fields=[
+                "status", "is_active", "version", "auth_token_version", "updated_at"
+            ]
+        )
         logger.info("User disabled: id=%s", user.id)
         return user
 
     def enable(self, pk: int) -> User:
         """启用用户
 
-        同步设置 is_active=True，恢复 JWT 认证能力。
+        同步设置 is_active=True；旧令牌保持撤销，用户需要重新登录。
         """
         user = self.repository.get_with_profile(pk)
         user.status = UserStatus.ACTIVE.value
         user.is_active = True
+        user.auth_token_version += 1
         if hasattr(user, "version"):
             user.version = (user.version or 0) + 1
-        user.save(update_fields=["status", "is_active", "version", "updated_at"])
+        user.save(
+            update_fields=[
+                "status", "is_active", "version", "auth_token_version", "updated_at"
+            ]
+        )
         logger.info("User enabled: id=%s", user.id)
         return user
 

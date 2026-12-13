@@ -10,8 +10,9 @@ from apps.announcements.serializers import (
     AnnouncementUpdateSerializer,
 )
 from apps.announcements.services import AnnouncementService
+from apps.common.cache_service import AnnouncementCache
 from apps.common.enums import UserRole
-from apps.common.permissions import IsAdmin, IsAuthenticated
+from apps.common.permissions import IsAdmin, IsAdminOrReadOnly, IsAuthenticated
 from apps.common.query_params import (
     AnnouncementListQuerySerializer,
     parse_query,
@@ -38,10 +39,10 @@ class AnnouncementViewSet(BaseApiResponseViewSet):
     permission_classes = [IsAuthenticated, IsAdmin]
 
     def get_permissions(self):
-        """查询接口（list/retrieve）对所有登录用户开放，
+        """查询接口（list/retrieve）对已知业务角色开放，
         写操作（create/update/destroy/publish/unpublish）保持 IsAdmin。"""
         if self.action in ("list", "retrieve"):
-            return [IsAuthenticated()]
+            return [IsAdminOrReadOnly()]
         return [IsAuthenticated(), IsAdmin()]
 
     def get_queryset(self):
@@ -67,6 +68,29 @@ class AnnouncementViewSet(BaseApiResponseViewSet):
         if is_published is not None:
             queryset = queryset.filter(is_published=is_published)
         return queryset
+
+    def list(self, request, *args, **kwargs):
+        """Cache only the public, year-scoped list; admin and unscoped reads stay live."""
+        if getattr(request.user, "role", None) == UserRole.ADMIN.value:
+            return super().list(request, *args, **kwargs)
+
+        query = parse_query(AnnouncementListQuerySerializer, request.query_params)
+        academic_year_id = query.get("academic_year")
+        if not academic_year_id:
+            return super().list(request, *args, **kwargs)
+
+        def load_published_rows():
+            queryset = self.filter_queryset(self.get_queryset())
+            serializer = self.get_serializer(queryset, many=True)
+            return list(serializer.data)
+
+        rows = AnnouncementCache.get_or_set(academic_year_id, load_published_rows)
+        page = self.paginate_queryset(rows)
+        if page is not None:
+            return ApiResponse.paginated(
+                page, self.paginator.page, message="查询成功"
+            )
+        return ApiResponse.success(data=rows, message="查询成功")
 
     def get_serializer_class(self):
         if self.action == "create":

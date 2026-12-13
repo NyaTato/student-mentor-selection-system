@@ -3,6 +3,12 @@
 """
 from __future__ import annotations
 
+from django.db.models import Q
+
+from apps.academic_year.models import AcademicYear
+from apps.applications.models import Application
+from apps.assignments.models import Admission
+from apps.common.enums import AdmissionSource, ApplicationRound, ApplicationStatus
 from apps.common.error_codes import ErrorCode
 from apps.common.exceptions import BusinessException, NotFoundError
 from apps.common.logger import get_logger
@@ -17,6 +23,128 @@ class StudentProfileService(BaseService):
     """学生档案业务服务"""
 
     repository = StudentProfileRepository()
+
+    FIRST_ROUND_STATUS_LABELS = {
+        "ADMITTED": "已录取",
+        "NOT_SELECTED": "未选到导师",
+        "NOT_SUBMITTED": "未提交",
+        "PENDING": "待审核",
+        "CANCELLED": "已取消",
+        "DATA_REVIEW": "录取数据待核对",
+    }
+
+    def first_round_report(self, academic_year_id: int) -> list[dict]:
+        """Return the complete student roster with authoritative first-round outcomes.
+
+        StudentProfile is the driving table so students without applications remain
+        in the report. Admission rows, not submitted preferences, establish an
+        admitted result.
+        """
+        profiles = list(self.repository.get_queryset().order_by("student_number", "user_id"))
+        student_ids = [profile.user_id for profile in profiles]
+        if not student_ids:
+            return []
+
+        admissions_by_student: dict[int, list[str]] = {}
+        admission_rows = Admission.objects.filter(
+            academic_year_id=academic_year_id,
+            student_id__in=student_ids,
+        ).filter(
+            Q(
+                application__isnull=True,
+                source=AdmissionSource.ADMIT_ROUND1.value,
+            )
+            | Q(
+                application__round=ApplicationRound.FIRST_ROUND.value,
+                application__status=ApplicationStatus.APPROVED.value,
+            )
+        ).select_related("teacher").order_by("student_id", "teacher__name")
+        for admission in admission_rows:
+            admissions_by_student.setdefault(admission.student_id, []).append(admission.teacher.name)
+
+        statuses_by_student: dict[int, list[tuple[int, object, int]]] = {}
+        application_rows = Application.objects.filter(
+            academic_year_id=academic_year_id,
+            student_id__in=student_ids,
+            round=ApplicationRound.FIRST_ROUND.value,
+        ).order_by("student_id", "created_at", "pk").values_list(
+            "student_id", "status", "created_at", "pk",
+        )
+        for student_id, status, created_at, pk in application_rows:
+            statuses_by_student.setdefault(student_id, []).append((status, created_at, pk))
+
+        report = []
+        for profile in profiles:
+            teacher_names = admissions_by_student.get(profile.user_id, [])
+            history = statuses_by_student.get(profile.user_id, [])
+            if teacher_names:
+                status = "ADMITTED"
+            elif any(row[0] == ApplicationStatus.APPROVED.value for row in history):
+                # An approved application without its authoritative Admission row
+                # must not be mislabeled as a non-selection.
+                status = "DATA_REVIEW"
+            elif any(row[0] == ApplicationStatus.PENDING.value for row in history):
+                status = "PENDING"
+            elif not history:
+                status = "NOT_SUBMITTED"
+            else:
+                latest_status = history[-1][0]
+                status = (
+                    "NOT_SELECTED"
+                    if latest_status == ApplicationStatus.REJECTED.value
+                    else "CANCELLED"
+                )
+            report.append({
+                "student_id": profile.user_id,
+                "student_number": profile.student_number,
+                "name": profile.name,
+                "class_name": profile.class_name,
+                "major": profile.major,
+                "department": profile.department or "",
+                "status": status,
+                "status_label": self.FIRST_ROUND_STATUS_LABELS[status],
+                "teacher_names": teacher_names,
+            })
+        return report
+
+    def export_first_round_report(self, academic_year: AcademicYear):
+        """Build a non-sensitive .xlsx export of the complete student roster."""
+        from io import BytesIO
+
+        from openpyxl import Workbook
+        from openpyxl.styles import Alignment, Font, PatternFill
+
+        rows = self.first_round_report(academic_year.pk)
+        workbook = Workbook()
+        sheet = workbook.active
+        sheet.title = "第一轮录取情况"
+        headers = ["序号", "学号", "姓名", "班级", "专业", "院系", "第一轮录取状态", "已录取导师姓名"]
+        sheet.append(headers)
+        for index, row in enumerate(rows, start=1):
+            sheet.append([
+                index,
+                row["student_number"],
+                row["name"],
+                row["class_name"],
+                row["major"],
+                row["department"],
+                row["status_label"],
+                "、".join(row["teacher_names"]),
+            ])
+        sheet.freeze_panes = "A2"
+        sheet.auto_filter.ref = sheet.dimensions
+        for cell in sheet[1]:
+            cell.font = Font(bold=True, color="FFFFFF")
+            cell.fill = PatternFill("solid", fgColor="2F6DB5")
+            cell.alignment = Alignment(horizontal="center")
+        for column in sheet.columns:
+            letter = column[0].column_letter
+            width = max(len(str(cell.value or "")) for cell in column) + 2
+            sheet.column_dimensions[letter].width = min(max(width, 10), 40)
+        output = BytesIO()
+        workbook.save(output)
+        output.seek(0)
+        return output
 
     def list(self, filters: dict | None = None, order_by: list | None = None):
         """查询学生列表"""
@@ -69,7 +197,9 @@ class StudentProfileService(BaseService):
         return self.repository.update(instance, validated_data)
 
     def delete(self, pk: int) -> StudentProfile:
-        """软删除学生档案"""
+        """物理删除学生账号及档案；申请或录取历史存在时拒绝删除。"""
         instance = self.repository.get_by_id(pk)
-        self.repository.soft_delete(instance)
+        from apps.users.deletion import hard_delete_user_and_profile
+
+        hard_delete_user_and_profile(instance.user)
         return instance

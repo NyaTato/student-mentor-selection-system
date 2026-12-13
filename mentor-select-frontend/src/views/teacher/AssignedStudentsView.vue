@@ -29,6 +29,7 @@ const assignedStudents = computed(() =>
       grade: student?.grade ?? '-',
       department: student?.department ?? '-',
       source: adm.source,
+      teamNo: adm.teamNo,
       assignedAt: adm.createdAt,
     }
   }),
@@ -62,6 +63,7 @@ const assignedStudents = computed(() =>
         <div v-if="assignedStudents.length" class="student-table">
           <div class="student-table-header">
             <div class="col-student">学生</div>
+            <div class="col-team">所属队伍</div>
             <div class="col-major">专业</div>
             <div class="col-grade">年级</div>
             <div class="col-department">院系</div>
@@ -77,6 +79,7 @@ const assignedStudents = computed(() =>
               <div class="student-name">{{ item.studentName }}</div>
               <div class="student-id">{{ item.studentNumber }}</div>
             </div>
+            <div class="col-team">{{ item.teamNo || '个人 / 未关联队伍' }}</div>
             <div class="col-major">{{ item.major }}</div>
             <div class="col-grade">{{ item.grade }}</div>
             <div class="col-department">{{ item.department }}</div>
@@ -97,7 +100,8 @@ const assignedStudents = computed(() =>
 
 <style scoped>
 .page-container {
-  max-width: 1100px;
+  width: 100%;
+  max-width: none;
 }
 
 .page-title {
@@ -142,7 +146,7 @@ const assignedStudents = computed(() =>
 .student-table-header,
 .student-table-row {
   display: grid;
-  grid-template-columns: 1.4fr 1.4fr 0.8fr 1fr 1.2fr 1.4fr;
+  grid-template-columns: 1.3fr 1.2fr 1.2fr 0.8fr 1fr 1.2fr 1.3fr;
   gap: var(--spacing-sm);
   align-items: center;
 }

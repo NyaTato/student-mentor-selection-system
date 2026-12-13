@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { ref, computed } from 'vue'
+import { ref, computed, watch, onMounted, onBeforeUnmount } from 'vue'
 import { useRouter } from 'vue-router'
 import { useAdminStore } from '@/stores/admin'
 import { SystemState } from '@/types'
@@ -11,9 +11,16 @@ import AutoAssignPreview from '@/components/base/AutoAssignPreview.vue'
 import EmptyState from '@/components/base/EmptyState.vue'
 import { formatDateTime } from '@/composables/useFormatTime'
 import { getAutoAssignmentStatusBadge } from '@/utils/badges'
+import { controlDurableTaskApi, listDurableTasksApi, type DurableTaskResult } from '@/api/write-api'
 
 const adminStore = useAdminStore()
 const router = useRouter()
+
+watch(
+  () => adminStore.currentAcademicYearId,
+  () => { void adminStore.refreshAutoAssignmentTeamGuard() },
+  { immediate: true },
+)
 
 /* R10-02 / PROJECT.md 9.5：仅 AUTO_ASSIGN / FINISHED 可执行自动分配 */
 const canExecute = computed(
@@ -23,10 +30,78 @@ const canExecute = computed(
 )
 
 const isExecuting = ref(false)
+const durableTasks = ref<DurableTaskResult[]>([])
+let taskPoll: ReturnType<typeof setTimeout> | undefined
+
+async function refreshDurableTasks() {
+  try {
+    const groups = await Promise.all([
+      listDurableTasksApi('auto_assignment'),
+      listDurableTasksApi('first_round_auto_admission'),
+    ])
+    durableTasks.value = groups.flat().sort((left, right) =>
+      Date.parse(right.created_at) - Date.parse(left.created_at),
+    )
+  } catch { /* surface via page state on the next refresh */ }
+  finally {
+    if (taskPoll) clearTimeout(taskPoll)
+    if (durableTasks.value.some((task) => ['PENDING', 'RUNNING', 'RETRY'].includes(task.status))) {
+      taskPoll = setTimeout(() => { void refreshDurableTasks() }, 5000)
+    }
+  }
+}
+
+async function controlTask(task: DurableTaskResult, action: 'cancel' | 'retry') {
+  if (action === 'cancel' && !confirm(`确认取消任务 #${task.id}？执行中的任务会在安全检查点停止，已经提交的业务事务不会回滚。`)) return
+  if (action === 'retry' && !confirm(`确认重新执行失败任务 #${task.id}？`)) return
+  try {
+    await controlDurableTaskApi(task.id, action)
+    await refreshDurableTasks()
+  } catch (error) {
+    alert(error instanceof Error ? error.message : '任务操作失败')
+  }
+}
+
+onMounted(() => {
+  void refreshDurableTasks()
+})
+onBeforeUnmount(() => { if (taskPoll) clearTimeout(taskPoll) })
+
+function taskTypeLabel(taskType: string): string {
+  if (taskType === 'auto_assignment') return '自动分配'
+  if (taskType === 'first_round_auto_admission') return '第一轮自动录取'
+  return taskType
+}
+
+function taskCandidateCount(task: DurableTaskResult): number | string {
+  const value = task.result.total_unassigned ?? task.result.total_candidate_count
+  return typeof value === 'number' || typeof value === 'string' ? value : '—'
+}
+
+function taskSuccessCount(task: DurableTaskResult): number | string {
+  const value = task.result.assigned_count ?? task.result.auto_approved_count
+  return typeof value === 'number' || typeof value === 'string' ? value : '—'
+}
+
+function taskFailureSummary(task: DurableTaskResult): string {
+  const failures = Array.isArray(task.result.failures) ? task.result.failures : []
+  const failedCount = typeof task.result.failed_count === 'number'
+    ? task.result.failed_count
+    : failures.length
+  const firstReason = failures.find((item) =>
+    Boolean(item && typeof item === 'object' && 'reason' in item),
+  ) as { reason?: unknown } | undefined
+  const reason = typeof firstReason?.reason === 'string' ? firstReason.reason : task.error_message
+  return failedCount ? `${failedCount}${reason ? `：${reason}` : ''}` : (task.error_message || '—')
+}
 
 /* 执行自动分配 */
 async function handleExecute() {
   if (!canExecute.value) return
+  if (preview.value.teamAssignmentBlocked) {
+    alert(preview.value.teamGuardError || preview.value.teamBlockMessage || '当前队伍状态尚未核对，请刷新后重试')
+    return
+  }
   if (
     !confirm(
       `确认执行自动分配？\n未匹配学生：${adminStore.autoAssignPreview.totalCandidates} 人\n预计可分配：${adminStore.autoAssignPreview.assignableCount} 人`,
@@ -45,6 +120,7 @@ async function handleExecute() {
     if (result.logId) {
       router.push(`/admin/auto-assignment-result?logId=${result.logId}`)
     }
+    if (result.taskId) await refreshDurableTasks()
   } finally {
     isExecuting.value = false
   }
@@ -91,11 +167,46 @@ const preview = computed(() => adminStore.autoAssignPreview)
         :is-insufficient="preview.isInsufficient"
         :top-teachers="preview.topTeachers"
         :loading="isExecuting"
+        :team-blocked="preview.teamAssignmentBlocked"
+        :team-block-message="preview.teamBlockMessage"
+        :team-guard-loading="preview.teamGuardLoading"
+        :team-guard-error="preview.teamGuardError"
+        :team-issues="preview.teamIssues"
         @confirm="handleExecute"
         @cancel="() => {}"
       />
     </section>
 
+    <!-- 历史批次 -->
+    <section class="section">
+      <div class="section-header"><h2 class="section-title">异步任务</h2><span class="section-count">共 {{ durableTasks.length }} 条</span></div>
+      <AppCard variant="default">
+        <div v-if="durableTasks.length" class="task-table">
+          <div class="task-grid task-header"><span>任务</span><span>类型</span><span>学年</span><span>阶段</span><span>发起人</span><span>状态</span><span>候选</span><span>成功</span><span>失败/原因</span><span>创建</span><span>开始</span><span>完成</span><span>操作</span></div>
+          <template v-for="task in durableTasks" :key="task.id">
+            <div class="task-grid task-row">
+              <div>#{{ task.id }}</div><div>{{ taskTypeLabel(task.task_type) }}</div><div>{{ task.academic_year_id ?? '—' }}</div><div>{{ task.phase || '—' }}</div><div>{{ task.requested_by_name }}</div>
+              <div>{{ task.status }}<span v-if="task.cancel_requested">（已请求安全取消）</span></div>
+              <div>{{ taskCandidateCount(task) }}</div><div>{{ taskSuccessCount(task) }}</div>
+              <div>{{ taskFailureSummary(task) }}</div>
+              <div>{{ formatDateTime(task.created_at) }}</div><div>{{ formatDateTime(task.started_at ?? undefined) }}</div><div>{{ formatDateTime(task.finished_at ?? undefined) }}</div>
+              <div class="col-action">
+                <AppButton v-if="['PENDING', 'RETRY', 'RUNNING'].includes(task.status)" variant="tertiary" @click="controlTask(task, 'cancel')">取消</AppButton>
+                <AppButton v-if="task.status === 'FAILED'" variant="tertiary" @click="controlTask(task, 'retry')">重试</AppButton>
+              </div>
+            </div>
+            <details v-if="task.attempt_history.length" class="attempt-history">
+              <summary>执行记录（{{ task.attempt_history.length }} 次）</summary>
+              <div v-for="attempt in task.attempt_history" :key="attempt.id" class="attempt-row">
+                第 {{ attempt.attempt_number }} 次 · {{ attempt.status }} · Worker {{ attempt.worker_id }} ·
+                开始 {{ formatDateTime(attempt.started_at) }} · 心跳 {{ formatDateTime(attempt.heartbeat_at ?? undefined) }}
+                <span v-if="attempt.error_message"> · {{ attempt.error_message }}</span>
+              </div>
+            </details>
+          </template>
+        </div><EmptyState v-else title="暂无异步任务" description="点击自动分配后，任务会立即进入队列。" />
+      </AppCard>
+    </section>
     <!-- 历史批次 -->
     <section class="section">
       <div class="section-header">
@@ -135,7 +246,8 @@ const preview = computed(() => adminStore.autoAssignPreview)
 
 <style scoped>
 .page-container {
-  max-width: 1000px;
+  width: 100%;
+  max-width: none;
 }
 
 .page-header {
@@ -183,6 +295,14 @@ const preview = computed(() => adminStore.autoAssignPreview)
   display: flex;
   flex-direction: column;
 }
+
+.task-table { overflow-x: auto; }
+.task-grid { min-width: 1400px; display: grid; grid-template-columns: 62px 130px 56px 125px 110px 125px 56px 56px minmax(140px, 1fr) 135px 135px 135px 140px; gap: var(--spacing-sm); align-items: center; }
+.task-header { padding: var(--spacing-sm) 0; border-bottom: 1px solid var(--color-hairline); color: var(--color-ink-subtle); font-size: var(--text-caption); font-weight: 600; }
+.task-row { padding: var(--spacing-sm) 0; border-bottom: 1px solid var(--color-hairline); color: var(--color-ink-muted); font-size: var(--text-body-sm); }
+.attempt-history { padding: var(--spacing-xs) var(--spacing-sm); border-bottom: 1px solid var(--color-hairline); font-size: var(--text-caption); color: var(--color-ink-subtle); }
+.attempt-history summary { cursor: pointer; }
+.attempt-row { padding: 4px 0; overflow-wrap: anywhere; }
 
 .table-header,
 .table-row {

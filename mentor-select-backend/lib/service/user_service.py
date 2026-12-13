@@ -2,7 +2,7 @@
 
 唯一数据源：`apps.users.User`（Django Migration 管理）。
 - 密码：Django canonical hashing（`set_password` / `check_password`）
-- 禁用/删除：status 与 is_active 同步，软删除保留历史外键
+    - 禁用：status 与 is_active 同步；删除：物理删除且保留外键保护
 - 不再读写 legacy `user` 表（managed=False 定义仅作归档）
 
 本 Service 向 v2 API（api/views/user.py）提供与原实现一致的调用签名，
@@ -13,9 +13,11 @@ from __future__ import annotations
 from typing import Optional
 
 from django.contrib.auth.hashers import check_password, make_password
+from django.db import transaction
 
 from apps.common.enums import UserRole, UserStatus
 from apps.users.models import User
+from apps.users.admin_safety import guard_active_admin_removal
 from lib.db_manager.user_db import UserDB
 
 
@@ -86,6 +88,7 @@ class UserService:
         return UserDB.create(username, password, role, int(UserStatus.ACTIVE))
 
     @staticmethod
+    @transaction.atomic
     def update_user(user_id: int, **fields) -> int:
         """更新用户信息（不允许直接改密码 / 主键）"""
         fields.pop("password", None)
@@ -94,6 +97,12 @@ class UserService:
         fields.pop("username", None)
         if not fields:
             return 0
+        if "role" in fields or "status" in fields:
+            guard_active_admin_removal(
+                user_id,
+                next_role=fields.get("role"),
+                next_status=fields.get("status"),
+            )
         return UserDB.update(user_id, **fields)
 
     @staticmethod
@@ -108,7 +117,12 @@ class UserService:
             raise ValueError("新密码长度至少8位")
         user.set_password(new_password)
         user.version = (user.version or 0) + 1
-        user.save(update_fields=["password", "version", "updated_at"])
+        user.auth_token_version += 1
+        user.save(
+            update_fields=[
+                "password", "version", "auth_token_version", "updated_at"
+            ]
+        )
         return True
 
     @staticmethod
@@ -121,19 +135,31 @@ class UserService:
             return 0
         user.set_password(new_password)
         user.version = (user.version or 0) + 1
-        user.save(update_fields=["password", "version", "updated_at"])
+        user.auth_token_version += 1
+        user.save(
+            update_fields=[
+                "password", "version", "auth_token_version", "updated_at"
+            ]
+        )
         return 1
 
     @staticmethod
+    @transaction.atomic
     def disable_user(user_id: int) -> int:
         """禁用用户：status=DISABLED 且 is_active=False（使既有 JWT 立即失效）"""
+        guard_active_admin_removal(user_id, next_status=UserStatus.DISABLED.value)
         user = UserDB.get_by_id(user_id)
         if user is None:
             return 0
         user.status = int(UserStatus.DISABLED)
         user.is_active = False
         user.version = (user.version or 0) + 1
-        user.save(update_fields=["status", "is_active", "version", "updated_at"])
+        user.auth_token_version += 1
+        user.save(
+            update_fields=[
+                "status", "is_active", "version", "auth_token_version", "updated_at"
+            ]
+        )
         return 1
 
     @staticmethod
@@ -145,10 +171,68 @@ class UserService:
         user.status = int(UserStatus.ACTIVE)
         user.is_active = True
         user.version = (user.version or 0) + 1
-        user.save(update_fields=["status", "is_active", "version", "updated_at"])
+        user.auth_token_version += 1
+        user.save(
+            update_fields=[
+                "status", "is_active", "version", "auth_token_version", "updated_at"
+            ]
+        )
         return 1
 
     @staticmethod
+    @transaction.atomic
+    def set_managed_account_status(user_id: int, status: int) -> tuple[str, User | None]:
+        """Atomically change a student or teacher account and revoke old JWTs.
+
+        The role is checked after taking the user row lock, so a caller cannot
+        use this shared student/teacher batch endpoint to target administrators
+        or race a role change.
+        """
+        return UserService._set_account_status_for_roles(
+            user_id,
+            status,
+            (int(UserRole.STUDENT), int(UserRole.TEACHER)),
+        )
+
+    @staticmethod
+    @transaction.atomic
+    def _set_account_status_for_roles(
+        user_id: int,
+        status: int,
+        allowed_roles: tuple[int, ...],
+    ) -> tuple[str, User | None]:
+        if status not in (int(UserStatus.ACTIVE), int(UserStatus.DISABLED)):
+            return "invalid_status", None
+        user = User.objects.select_for_update().filter(
+            pk=user_id,
+            deleted_at__isnull=True,
+        ).first()
+        if user is None:
+            return "not_found", None
+        if user.role not in allowed_roles:
+            return "role_not_allowed", user
+        is_active = status == int(UserStatus.ACTIVE)
+        if user.status == status and user.is_active == is_active:
+            return "unchanged", user
+        user.status = status
+        user.is_active = is_active
+        user.auth_token_version += 1
+        user.version = (user.version or 0) + 1
+        user.save(update_fields=["status", "is_active", "auth_token_version", "version", "updated_at"])
+        return "updated", user
+
+    @staticmethod
+    def set_student_status(user_id: int, status: int) -> tuple[str, User | None]:
+        """Compatibility helper for callers that must be student-only."""
+        return UserService._set_account_status_for_roles(
+            user_id,
+            status,
+            (int(UserRole.STUDENT),),
+        )
+
+    @staticmethod
+    @transaction.atomic
     def delete_user(user_id: int) -> int:
-        """删除用户（软删除，保留历史申请/录取外键关系）"""
+        """物理删除用户及角色档案；被业务/审计记录引用时拒绝删除。"""
+        guard_active_admin_removal(user_id, delete=True)
         return UserDB.delete(user_id)

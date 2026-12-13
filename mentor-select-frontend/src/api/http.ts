@@ -33,7 +33,6 @@ function generateTraceId(): string {
     return v.toString(16)
   })
 }
-
 /* 后端统一响应格式 */
 export interface ApiResponse<T = unknown> {
   code: number
@@ -98,19 +97,13 @@ export const tokenStorage = {
   },
 }
 
-/* 创建 Axios 实例（v1，默认） */
-const http: AxiosInstance = axios.create({
-  baseURL: import.meta.env.VITE_API_BASE_URL || '/api/v1',
-  timeout: 15000,
-})
-
-/* 创建 Axios 实例（v2 — User/Student/Teacher/Admin 模块迁移用） */
+/* 所有业务请求统一使用 V2 API。 */
 const httpV2: AxiosInstance = axios.create({
   baseURL: import.meta.env.VITE_API_V2_BASE_URL || '/api/v2',
   timeout: 15000,
 })
 
-/* 请求拦截器工厂 — 注入 Authorization + X-Trace-ID（v1/v2 共用） */
+/* 请求拦截器工厂 — 注入 Authorization + X-Trace-ID。 */
 function applyRequestInterceptors(instance: AxiosInstance) {
   instance.interceptors.request.use((config: InternalAxiosRequestConfig) => {
     const token = tokenStorage.getAccess()
@@ -125,7 +118,6 @@ function applyRequestInterceptors(instance: AxiosInstance) {
   })
 }
 
-applyRequestInterceptors(http)
 applyRequestInterceptors(httpV2)
 
 /* 是否正在刷新 token */
@@ -140,7 +132,7 @@ async function refreshAccessToken(): Promise<string | null> {
   try {
     /* 使用独立 axios 实例避免循环拦截 */
     const resp = await axios.post<ApiResponse<{ access: string; refresh: string }>>(
-      '/api/v1/auth/refresh/',
+      '/api/v2/auth/refresh/',
       { refresh },
       { timeout: 10000 },
     )
@@ -289,31 +281,10 @@ function applyResponseInterceptors(instance: AxiosInstance, replacer: (cfg: Inte
 }
 
 /* 响应拦截器 — 解包 + 401 刷新 + 403 提示 */
-applyResponseInterceptors(http, (cfg) => http(cfg))
 applyResponseInterceptors(httpV2, (cfg) => httpV2(cfg))
 
 /* 便捷方法 — 返回已解包的 data */
-export const request = {
-  get<T = unknown>(url: string, config?: AxiosRequestConfig): Promise<T> {
-    return http.get(url, config) as unknown as Promise<T>
-  },
-  post<T = unknown>(url: string, data?: unknown, config?: AxiosRequestConfig): Promise<T> {
-    return http.post(url, data, config) as unknown as Promise<T>
-  },
-  put<T = unknown>(url: string, data?: unknown, config?: AxiosRequestConfig): Promise<T> {
-    return http.put(url, data, config) as unknown as Promise<T>
-  },
-  patch<T = unknown>(url: string, data?: unknown, config?: AxiosRequestConfig): Promise<T> {
-    return http.patch(url, data, config) as unknown as Promise<T>
-  },
-  delete<T = unknown>(url: string, config?: AxiosRequestConfig): Promise<T> {
-    return http.delete(url, config) as unknown as Promise<T>
-  },
-  /* 原始 axios 用于文件上传/下载（返回完整 response） */
-  raw: http,
-}
-
-/* v2 便捷方法 — 用于 User/Student/Teacher/Admin 模块（baseURL=/api/v2） */
+/* V2 便捷方法（baseURL=/api/v2） */
 export const requestV2 = {
   get<T = unknown>(url: string, config?: AxiosRequestConfig): Promise<T> {
     return httpV2.get(url, config) as unknown as Promise<T>
@@ -333,5 +304,3 @@ export const requestV2 = {
   /* 原始 v2 axios 实例 */
   raw: httpV2,
 }
-
-export default http

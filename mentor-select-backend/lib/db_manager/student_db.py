@@ -39,7 +39,7 @@ class StudentDB:
     def visible_queryset(actor) -> "QuerySet[StudentProfile]":
         """按请求方角色返回**整条记录**可见的学生档案 queryset
 
-        规则（review-checkpoints.md 最终评审要求）：
+        规则：
         - 管理员：全部学生
         - 学生：仅本人（canonical 主键即 user_id）
         - 导师：仅「与自己存在真实申请或录取关系」的学生
@@ -156,9 +156,9 @@ class StudentDB:
 
     @staticmethod
     def delete(student_id: int) -> int:
-        """软删除学生档案（保留历史外键关系），返回受影响行数"""
+        """物理删除学生档案；已有申请/录取历史时拒绝删除。"""
         profile = StudentDB.get_by_id(student_id)
         if profile is None:
             return 0
-        BaseRepository(StudentProfile).soft_delete(profile)
+        BaseRepository(StudentProfile).hard_delete(profile)
         return 1

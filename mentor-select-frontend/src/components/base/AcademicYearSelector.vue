@@ -41,23 +41,33 @@ async function handleSwitch(id: number) {
 
 <template>
   <!-- 管理员顶栏全局选择器 -->
-  <el-select
-    v-if="variant === 'selector'"
-    :model-value="adminStore.currentAcademicYearId"
-    class="year-selector"
-    size="small"
-    @change="handleSwitch"
-  >
-    <el-option
-      v-for="y in years"
-      :key="y.id"
-      :value="y.id"
-      :label="`${y.name} · ${statusLabel(y.status)}`"
-    />
-  </el-select>
+  <template v-if="variant === 'selector'">
+    <el-select
+      v-if="years.length > 0"
+      :model-value="adminStore.currentAcademicYearId || undefined"
+      class="year-selector"
+      size="small"
+      aria-label="切换当前学年"
+      :title="currentYear?.name ?? '选择学年'"
+      @change="handleSwitch"
+    >
+      <el-option
+        v-for="y in years"
+        :key="y.id"
+        :value="y.id"
+        :label="`${y.name} · ${statusLabel(y.status)}`"
+      />
+    </el-select>
+    <span v-else class="year-empty" role="status">未配置学年</span>
+  </template>
 
   <!-- 学生/导师端只读文本 -->
-  <span v-else class="year-display">
+  <span
+    v-else
+    class="year-display"
+    :aria-label="`当前学年：${currentYear?.name ?? '—'}`"
+    :title="currentYear?.name ?? '—'"
+  >
     <el-icon class="year-display-icon"><Calendar /></el-icon>
     <span class="year-display-text">{{ currentYear?.name ?? '—' }}</span>
   </span>
@@ -66,6 +76,11 @@ async function handleSwitch(id: number) {
 <style scoped>
 .year-selector {
   width: 200px;
+}
+
+.year-empty {
+  color: var(--color-ink-muted);
+  font-size: var(--text-body-sm);
 }
 
 .year-display {

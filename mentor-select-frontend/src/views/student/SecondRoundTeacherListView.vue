@@ -1,8 +1,10 @@
 <script setup lang="ts">
-import { ref, computed } from 'vue'
+import { onMounted, ref, computed, watch } from 'vue'
 import { useRouter } from 'vue-router'
 import { useStudentStore } from '@/stores/student'
-import type { TeacherInfo } from '@/types'
+import { useSharedStore } from '@/stores/shared'
+import { SystemState, type TeacherInfo } from '@/types'
+import { teamApi, type StudentTeam } from '@/api/teams'
 import AppCard from '@/components/base/AppCard.vue'
 import AppButton from '@/components/base/AppButton.vue'
 import QuotaBadge from '@/components/base/QuotaBadge.vue'
@@ -10,11 +12,27 @@ import EmptyState from '@/components/base/EmptyState.vue'
 import TeacherDetailDialog from '@/components/base/TeacherDetailDialog.vue'
 
 const studentStore = useStudentStore()
+const sharedStore = useSharedStore()
 const router = useRouter()
 
-/* 资格检查：仅第一轮被拒学生可参加第二轮 */
-const canAccess = computed(() => studentStore.isRejectedInRound1)
-const hasSecondRoundApplication = computed(() => !!studentStore.mySecondRoundApplication)
+const team = ref<StudentTeam | null>(null)
+const eligibilityLoaded = ref(false)
+const firstRoundRejectedForAll = computed(() => Boolean(team.value?.members.length
+  && team.value.members.every((member) => member.first_round_application_status === 3)))
+/* 第二轮队伍流程仅供有效队伍队长进入，队员与未组队学生不能提交。 */
+const canAccess = computed(() => Boolean(
+  eligibilityLoaded.value
+  && studentStore.systemState === SystemState.SECOND_ROUND_OPEN
+  && team.value?.status === 1
+  && team.value.is_leader
+  && team.value.active_member_count <= team.value.max_members
+  && firstRoundRejectedForAll.value,
+))
+const hasSecondRoundApplication = computed(() => Boolean(
+  team.value?.applications.some((app) => app.round === 2 && app.status !== 4)
+  || (team.value?.members ?? []).some((member) => member.second_round_application_status != null
+    && member.second_round_application_status !== 4),
+))
 const isSubmitting = ref(false)
 
 /* 搜索词 — 按姓名搜索 */
@@ -25,6 +43,8 @@ const selectedDepartment = ref('')
 
 /* 选中的导师（用于详情弹窗） */
 const selectedTeacher = ref<TeacherInfo | null>(null)
+const currentPage = ref(1)
+const pageSize = 10
 
 /* 通知消息（成功 / 失败提示） */
 interface ToastMessage {
@@ -56,15 +76,36 @@ const filteredTeachers = computed(() => {
   const keyword = searchKeyword.value.trim().toLowerCase()
   const dept = selectedDepartment.value
   return studentStore.teachers.filter((t) => {
-    const matchName = keyword ? t.name.toLowerCase().includes(keyword) : true
+    const searchable = [
+      t.name, t.teacherNumber, t.department, t.researchArea,
+      t.profile, t.projectDirection, t.researchTopics, t.requirements,
+    ].join(' ').toLowerCase()
+    const matchKeyword = keyword ? searchable.includes(keyword) : true
     const matchDept = dept ? t.department === dept : true
-    return matchName && matchDept
-  })
+    return matchKeyword && matchDept
+  }).sort((a, b) =>
+    a.teacherNumber.localeCompare(b.teacherNumber, 'zh-CN', { numeric: true, sensitivity: 'base' })
+      || a.id - b.id,
+  )
+})
+const totalPages = computed(() => Math.max(1, Math.ceil(filteredTeachers.value.length / pageSize)))
+const paginatedTeachers = computed(() => {
+  const start = (currentPage.value - 1) * pageSize
+  return filteredTeachers.value.slice(start, start + pageSize)
+})
+watch([searchKeyword, selectedDepartment], () => { currentPage.value = 1 })
+watch(totalPages, (pages) => {
+  if (currentPage.value > pages) currentPage.value = pages
 })
 
 /* 名额是否已满 */
 function isQuotaFull(teacher: TeacherInfo): boolean {
-  return teacher.maxQuota - teacher.currentAdmitted <= 0
+  return teacher.maxQuota - teacher.currentAdmitted < (team.value?.active_member_count ?? 1)
+}
+
+function teacherMatchesTeam(teacher: TeacherInfo) {
+  return Boolean(team.value?.members.length && team.value.members.every((member) => member.major
+    && (teacher.responsibleMajors ?? []).includes(member.major)))
 }
 
 /* 打开导师详情弹窗 */
@@ -79,21 +120,30 @@ function closeDetail() {
 
 /* 提交第二轮申请 */
 async function handleApply(teacherId: number) {
-  if (isSubmitting.value || hasSecondRoundApplication.value) return
+  if (isSubmitting.value || hasSecondRoundApplication.value || !canAccess.value || !team.value) return
   isSubmitting.value = true
   try {
-    const result = await studentStore.submitSecondRoundApplication(teacherId)
-    if (result.success) {
-      showToast('success', result.message)
-      selectedTeacher.value = null
-      await router.push('/student/second-round/my')
-    } else {
-      showToast('error', result.message)
-    }
+    await teamApi.submit(team.value, teacherId, 2)
+    showToast('success', '整队第二轮申请已提交')
+    await sharedStore.loadFromServer()
+    selectedTeacher.value = null
+    await router.push('/student/second-round/my')
+  } catch (error) {
+    showToast('error', error instanceof Error ? error.message : '提交失败，请刷新后重试')
   } finally {
     isSubmitting.value = false
   }
 }
+
+onMounted(async () => {
+  try {
+    if (sharedStore.currentAcademicYearId) team.value = await teamApi.mine(sharedStore.currentAcademicYearId)
+  } catch (error) {
+    showToast('error', error instanceof Error ? error.message : '队伍资格读取失败')
+  } finally {
+    eligibilityLoaded.value = true
+  }
+})
 </script>
 
 <template>
@@ -103,7 +153,7 @@ async function handleApply(teacherId: number) {
 
     <!-- 资格提示：非第一轮被拒学生不可参加第二轮 -->
     <AppCard v-if="!canAccess" variant="default">
-      <p class="access-denied">仅第一轮未录取学生可参加第二轮</p>
+      <p class="access-denied">第二轮申请仅限有效队伍的队长提交，且队伍所有成员须在第一轮被拒绝。</p>
     </AppCard>
 
     <template v-else>
@@ -126,7 +176,7 @@ async function handleApply(teacherId: number) {
             id="teacher-search"
             v-model="searchKeyword"
             class="search-input"
-            placeholder="按姓名搜索"
+            placeholder="搜索姓名、工号、院系或研究方向"
             clearable
           />
         </div>
@@ -146,7 +196,7 @@ async function handleApply(teacherId: number) {
       <!-- 导师卡片列表 -->
       <div v-if="filteredTeachers.length" class="teacher-grid">
         <AppCard
-          v-for="teacher in filteredTeachers"
+          v-for="teacher in paginatedTeachers"
           :key="teacher.id"
           variant="default"
           class="teacher-card"
@@ -161,6 +211,10 @@ async function handleApply(teacherId: number) {
 
           <div class="card-body" @click="openDetail(teacher)">
             <div class="info-row">
+              <span class="info-key">负责专业</span>
+              <span class="info-val">{{ (teacher.responsibleMajors ?? []).join('、') || '未设置' }}</span>
+            </div>
+            <div class="info-row">
               <span class="info-key">研究方向</span>
               <span class="info-val">{{ teacher.researchArea }}</span>
             </div>
@@ -169,6 +223,7 @@ async function handleApply(teacherId: number) {
                 :admitted="teacher.currentAdmitted"
                 :max="teacher.maxQuota"
               />
+              <span class="applicant-count">本轮申请 {{ teacher.applicantCount ?? 0 }} 人</span>
             </div>
           </div>
 
@@ -184,9 +239,19 @@ async function handleApply(teacherId: number) {
         </AppCard>
       </div>
 
+      <el-pagination
+        v-if="filteredTeachers.length > pageSize"
+        v-model:current-page="currentPage"
+        :page-size="pageSize"
+        :total="filteredTeachers.length"
+        layout="prev, pager, next, total"
+        background
+        aria-label="导师列表分页"
+      />
+
       <!-- 空状态 -->
       <EmptyState
-        v-else
+        v-if="!filteredTeachers.length"
         title="未找到匹配的导师"
         description="请尝试调整搜索或筛选条件"
       />
@@ -195,9 +260,9 @@ async function handleApply(teacherId: number) {
       <TeacherDetailDialog
         v-if="selectedTeacher"
         :teacher="selectedTeacher"
-        :show-apply-button="true"
+        :show-apply-button="canAccess && teacherMatchesTeam(selectedTeacher)"
         :apply-disabled="isQuotaFull(selectedTeacher) || hasSecondRoundApplication || isSubmitting"
-        :apply-button-text="hasSecondRoundApplication ? '已提交二轮申请' : isQuotaFull(selectedTeacher) ? '名额已满' : '申请'"
+        :apply-button-text="hasSecondRoundApplication ? '已提交整队申请' : isQuotaFull(selectedTeacher) ? '队伍名额不足' : '申请整队导师'"
         @close="closeDetail"
         @apply="handleApply"
       />
@@ -207,7 +272,8 @@ async function handleApply(teacherId: number) {
 
 <style scoped>
 .page-container {
-  max-width: 960px;
+  width: 100%;
+  max-width: none;
 }
 
 .page-title {
@@ -366,7 +432,11 @@ async function handleApply(teacherId: number) {
 .quota-row {
   display: flex;
   align-items: center;
+  justify-content: space-between;
+  gap: 10px;
 }
+
+.applicant-count { color: var(--color-ink-muted); font-size: var(--text-caption); white-space: nowrap; }
 
 .card-footer {
   display: flex;

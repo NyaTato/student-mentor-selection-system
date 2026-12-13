@@ -5,7 +5,7 @@ Repository 基类
 View → Serializer → Service → Repository → Model 五层架构。
 
 特性：
-- 软删除感知：基于模型的 deleted_at 字段，objects manager 默认过滤已删除记录
+- 兼容 legacy deleted_at 数据：默认 manager 继续隐藏历史标记记录
 - 乐观锁：基于 version 字段，更新时校验版本号防止并发覆盖
 - 类型注解：返回 Model 实例或 QuerySet，便于 IDE 推断
 - 通用查询：get_by_id / get_by_filters / list / filter
@@ -25,6 +25,7 @@ LSP 合规原则：
 from __future__ import annotations
 
 from django.db import models, transaction
+from django.db.models.deletion import ProtectedError
 from django.db.models import QuerySet
 
 from apps.common.exceptions import ConflictError, NotFoundError
@@ -85,7 +86,7 @@ class ReadOnlyRepositoryBase:
 
     @track_time(metric_type="repository")
     def get_queryset(self) -> QuerySet:
-        """返回默认 queryset（软删除 manager 已过滤已删除记录）"""
+        """返回默认 queryset（manager 会隐藏历史 deleted_at 记录）"""
         return self.model.objects.all()
 
     @track_time(metric_type="repository")
@@ -158,6 +159,18 @@ class BaseRepository(ReadOnlyRepositoryBase, _CreateMixin):
 
     @track_time(metric_type="repository")
     @transaction.atomic
+    def soft_delete(self, instance: models.Model) -> None:
+        """兼容旧调用方的方法名；现在执行物理删除并保留外键保护。"""
+        self.hard_delete(instance)
+
+    @track_time(metric_type="repository")
+    @transaction.atomic
+    def soft_delete_by_id(self, pk: int) -> None:
+        """兼容旧调用方的方法名；现在按主键执行物理删除。"""
+        self.hard_delete_by_id(pk)
+
+    @track_time(metric_type="repository")
+    @transaction.atomic
     def update(
         self,
         instance: models.Model,
@@ -200,37 +213,16 @@ class BaseRepository(ReadOnlyRepositoryBase, _CreateMixin):
 
     @track_time(metric_type="repository")
     @transaction.atomic
-    def soft_delete(self, instance: models.Model) -> None:
-        """软删除（标记 deleted_at）
-
-        要求模型有 deleted_at 字段。
-        """
-        if not hasattr(instance, "deleted_at"):
-            # 模型未支持软删除，回退到硬删除
-            instance.delete()
-            return
-
-        from django.utils import timezone
-
-        instance.deleted_at = timezone.now()
-        if hasattr(instance, "version"):
-            instance.version = (instance.version or 0) + 1
-        instance.save(update_fields=["deleted_at", "version", "updated_at"])
-        logger.debug("Soft deleted %s id=%s", self.model.__name__, instance.pk)
-
-    @track_time(metric_type="repository")
-    @transaction.atomic
-    def soft_delete_by_id(self, pk: int) -> None:
-        """按主键软删除"""
-        instance = self.get_by_id(pk)
-        self.soft_delete(instance)
-
-    @track_time(metric_type="repository")
-    @transaction.atomic
     def hard_delete(self, instance: models.Model) -> None:
         """硬删除（物理删除）"""
-        instance.delete()
-        logger.debug("Hard deleted %s id=%s", self.model.__name__, instance.pk)
+        object_id = instance.pk
+        try:
+            instance.delete()
+        except ProtectedError as exc:
+            raise ConflictError("该记录存在关联业务数据，无法物理删除") from exc
+        # Keep the deleted object's identity available to service callers.
+        instance.pk = object_id
+        logger.debug("Hard deleted %s id=%s", self.model.__name__, object_id)
 
     @track_time(metric_type="repository")
     @transaction.atomic

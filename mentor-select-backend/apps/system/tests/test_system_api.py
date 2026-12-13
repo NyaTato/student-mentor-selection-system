@@ -453,7 +453,7 @@ class TestScheduleListRetrieveAPI:
     def test_student_can_read_schedules_but_cannot_write(
         self, student_client, academic_year
     ):
-        """调度配置读契约（Task 02 有意变更）：已认证用户可读。
+        """调度配置读契约：已认证用户可读。
 
         前端需要用 list/retrieve 渲染时间线；写操作仍为管理员专属。
         """

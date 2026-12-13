@@ -175,9 +175,16 @@ function handleClose() {
   gap: var(--spacing-sm) var(--spacing-md);
 }
 
+@media (min-width: 1200px) {
+  .year-card-meta {
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+  }
+}
+
 .meta-item {
   display: flex;
   align-items: center;
+  min-width: 0;
   gap: var(--spacing-xs);
   font-size: var(--text-body-sm);
 }
@@ -188,12 +195,21 @@ function handleClose() {
 }
 
 .meta-label {
+  flex: 0 0 auto;
   color: var(--color-ink-subtle);
+  white-space: nowrap;
 }
 
 .meta-value {
+  min-width: 0;
   color: var(--color-ink);
   font-weight: 500;
+}
+
+.year-card-meta .meta-item:nth-child(3) .meta-value,
+.year-card-meta .meta-item:nth-child(4) .meta-value {
+  white-space: nowrap;
+  font-variant-numeric: tabular-nums;
 }
 
 .year-card-actions {

@@ -35,8 +35,12 @@ const emit = defineEmits<{
       <div class="section-label">基本信息</div>
       <div class="info-grid">
         <div class="info-item">
-          <span class="info-key">学院</span>
+          <span class="info-key">院系</span>
           <span class="info-val">{{ teacher.department }}</span>
+        </div>
+        <div class="info-item">
+          <span class="info-key">负责专业</span>
+          <span class="info-val">{{ (teacher.responsibleMajors ?? []).join('、') || '未设置' }}</span>
         </div>
         <div class="info-item">
           <span class="info-key">研究方向</span>
@@ -47,27 +51,43 @@ const emit = defineEmits<{
           <span class="info-val">{{ teacher.maxQuota }} 人</span>
         </div>
         <div class="info-item">
-          <span class="info-key">已录取</span>
+          <span class="info-key">已占用名额（全学年）</span>
           <span class="info-val">{{ teacher.currentAdmitted }} 人</span>
+        </div>
+        <div class="info-item">
+          <span class="info-key">本轮有效申请人数</span>
+          <span class="info-val">{{ teacher.applicantCount ?? 0 }} 人</span>
+        </div>
+        <div class="info-item">
+          <span class="info-key">本轮待审核</span>
+          <span class="info-val">{{ teacher.pendingApplicantCount ?? 0 }} 人</span>
+        </div>
+        <div class="info-item">
+          <span class="info-key">本轮已录取</span>
+          <span class="info-val">{{ teacher.roundAdmittedCount ?? 0 }} 人</span>
+        </div>
+        <div class="info-item">
+          <span class="info-key">本轮未录取</span>
+          <span class="info-val">{{ teacher.rejectedApplicantCount ?? 0 }} 人</span>
         </div>
       </div>
     </div>
 
     <!-- Profile -->
     <div class="dialog-section">
-      <div class="section-label">个人简介</div>
+      <div class="section-label">联系方式</div>
       <p class="section-text">{{ teacher.profile }}</p>
     </div>
 
     <!-- Project Direction -->
     <div class="dialog-section">
-      <div class="section-label">指导方向</div>
+      <div class="section-label">指导课题</div>
       <p class="section-text">{{ teacher.projectDirection }}</p>
     </div>
 
     <!-- Research Topics -->
     <div class="dialog-section">
-      <div class="section-label">课题题目</div>
+      <div class="section-label">研究课题</div>
       <p class="section-text pre-wrap">{{ teacher.researchTopics }}</p>
     </div>
 
@@ -77,9 +97,10 @@ const emit = defineEmits<{
       <p class="section-text">{{ teacher.requirements }}</p>
     </div>
 
-    <template v-if="showApplyButton" #footer>
+    <template #footer>
       <AppButton variant="tertiary" @click="emit('close')">关闭</AppButton>
       <AppButton
+        v-if="showApplyButton"
         variant="primary"
         :disabled="applyDisabled"
         @click="emit('apply', teacher.id)"
@@ -147,5 +168,33 @@ const emit = defineEmits<{
 
 .pre-wrap {
   white-space: pre-wrap;
+}
+
+@media (max-width: 600px) {
+  .header-left {
+    min-width: 0;
+    flex-wrap: wrap;
+    gap: 6px 10px;
+  }
+
+  .teacher-name {
+    overflow-wrap: anywhere;
+  }
+
+  :deep(.dialog-content) {
+    width: calc(100vw - 24px);
+    max-width: calc(100vw - 24px);
+    max-height: calc(100dvh - 24px);
+    border-radius: var(--rounded-lg);
+    padding: 16px;
+  }
+
+  :deep(.dialog-body) {
+    gap: 12px;
+  }
+
+  .dialog-section {
+    margin-bottom: 4px;
+  }
 }
 </style>

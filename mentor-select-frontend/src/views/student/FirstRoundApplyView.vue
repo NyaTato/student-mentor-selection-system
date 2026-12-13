@@ -109,6 +109,7 @@ async function handleSubmit() {
               <span class="option-title">{{ teacher.title }}</span>
             </div>
             <div class="option-meta">{{ teacher.department }}</div>
+            <div class="option-area">负责专业：{{ (teacher.responsibleMajors ?? []).join('、') || '未设置' }}</div>
             <div class="option-area">研究方向：{{ teacher.researchArea }}</div>
           </div>
           <div class="option-quota">

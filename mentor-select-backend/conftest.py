@@ -58,13 +58,17 @@ def student_user(db):
 @pytest.fixture
 def teacher_profile(db, teacher_user):
     """导师档案"""
-    return TeacherProfile.objects.create(
+    profile = TeacherProfile.objects.create(
         user=teacher_user,
         teacher_number="T0001",
         name="测试导师",
         college="计算机学院",
         research_area="人工智能",
     )
+    from apps.teachers.models import Major
+    major = Major.objects.create(name="计算机科学与技术", normalized_name="计算机科学与技术")
+    profile.majors.add(major)
+    return profile
 
 
 @pytest.fixture
@@ -94,6 +98,7 @@ def academic_year(db):
 def authenticated_client(api_client, admin_user):
     """已认证的管理员 API 客户端"""
     refresh = RefreshToken.for_user(admin_user)
+    refresh["auth_version"] = admin_user.auth_token_version
     api_client.credentials(HTTP_AUTHORIZATION=f"Bearer {refresh.access_token}")
     return api_client
 
@@ -102,6 +107,7 @@ def authenticated_client(api_client, admin_user):
 def teacher_client(api_client, teacher_user):
     """已认证的导师 API 客户端"""
     refresh = RefreshToken.for_user(teacher_user)
+    refresh["auth_version"] = teacher_user.auth_token_version
     api_client.credentials(HTTP_AUTHORIZATION=f"Bearer {refresh.access_token}")
     return api_client
 
@@ -110,6 +116,7 @@ def teacher_client(api_client, teacher_user):
 def student_client(api_client, student_user):
     """已认证的学生 API 客户端"""
     refresh = RefreshToken.for_user(student_user)
+    refresh["auth_version"] = student_user.auth_token_version
     api_client.credentials(HTTP_AUTHORIZATION=f"Bearer {refresh.access_token}")
     return api_client
 

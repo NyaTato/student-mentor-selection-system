@@ -14,6 +14,12 @@ class AdmissionSerializer(serializers.ModelSerializer):
     student_number = serializers.CharField(source="student.student_number", read_only=True)
     teacher_name = serializers.CharField(source="teacher.name", read_only=True)
     teacher_number = serializers.CharField(source="teacher.teacher_number", read_only=True)
+    team_no = serializers.SerializerMethodField()
+
+    def get_team_no(self, obj):
+        return getattr(obj, "_team_no_snapshot", None) or self.context.get(
+            "manual_team_by_admission", {},
+        ).get(obj.pk)
 
     class Meta:
         model = Admission
@@ -26,6 +32,7 @@ class AdmissionSerializer(serializers.ModelSerializer):
             "teacher",
             "teacher_name",
             "teacher_number",
+            "team_no",
             "source",
             "source_display",
             "application",
@@ -141,6 +148,10 @@ class AutoAssignmentPreviewResponseSerializer(serializers.Serializer):
     total_unassigned = serializers.IntegerField()
     available_teachers = serializers.IntegerField()
     total_remaining_quota = serializers.IntegerField()
+    team_assignment_blocked = serializers.BooleanField()
+    pending_team_count = serializers.IntegerField()
+    team_block_message = serializers.CharField(allow_blank=True)
+    team_issues = serializers.ListField(child=serializers.DictField())
     previews = AssignmentPreviewItemSerializer(many=True)
 
 
@@ -154,6 +165,12 @@ class AutoAssignmentRunResponseSerializer(serializers.Serializer):
     is_dry_run = serializers.BooleanField()
     is_all_assigned = serializers.BooleanField()
     previews = AssignmentPreviewItemSerializer(many=True)
+
+
+class AutoAssignmentQueuedResponseSerializer(serializers.Serializer):
+    task_id = serializers.IntegerField()
+    status = serializers.CharField()
+    academic_year = serializers.IntegerField()
 
 
 class AutoAssignmentRevokeResponseSerializer(serializers.Serializer):

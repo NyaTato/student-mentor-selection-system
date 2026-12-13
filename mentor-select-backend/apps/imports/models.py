@@ -4,7 +4,7 @@
 """
 from django.db import models
 
-from apps.common.enums import ImportRowStatus, ImportTaskStatus, UserRole
+from apps.common.enums import ImportRowStatus, ImportTaskRole, ImportTaskStatus
 from apps.common.models import TimeStampedModel
 
 
@@ -18,7 +18,7 @@ class ImportTask(TimeStampedModel):
         related_name="import_tasks",
         verbose_name="所属学年",
     )
-    role = models.PositiveSmallIntegerField("导入角色", choices=UserRole.choices)
+    role = models.PositiveSmallIntegerField("导入角色", choices=ImportTaskRole.choices)
     status = models.PositiveSmallIntegerField(
         "任务状态",
         choices=ImportTaskStatus.choices,
@@ -26,6 +26,7 @@ class ImportTask(TimeStampedModel):
     )
     file_name = models.CharField("原始文件名", max_length=255)
     file_size = models.PositiveBigIntegerField("文件大小")
+    file_path = models.CharField("隔离上传文件路径", max_length=512, blank=True, default="")
     total_rows = models.PositiveIntegerField("总行数", default=0)
     success_count = models.PositiveIntegerField("成功行数", default=0)
     failed_count = models.PositiveIntegerField("失败行数", default=0)

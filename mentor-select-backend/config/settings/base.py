@@ -64,6 +64,8 @@ LOCAL_APPS = [
     "apps.system",
     "apps.logs",
     "apps.statistics",
+    "apps.teams",
+    "apps.durable_tasks",
     "model",
 ]
 
@@ -228,7 +230,7 @@ DEFAULT_AUTO_FIELD = "django.db.models.BigAutoField"
 # DRF 配置
 REST_FRAMEWORK = {
     "DEFAULT_AUTHENTICATION_CLASSES": (
-        "rest_framework_simplejwt.authentication.JWTAuthentication",
+        "apps.users.authentication.VersionedJWTAuthentication",
     ),
     "DEFAULT_PERMISSION_CLASSES": (
         "rest_framework.permissions.IsAuthenticated",

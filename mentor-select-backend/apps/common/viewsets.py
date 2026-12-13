@@ -5,9 +5,9 @@
 子类应通过 self.service 访问业务逻辑，避免直接操作 ORM。
 若子类未提供 service，则回退到默认的 ModelViewSet 行为（保持向后兼容）。
 """
-from django.utils import timezone
 from rest_framework import mixins, viewsets
 
+from apps.common.repositories import BaseRepository
 from apps.common.response import ApiResponse
 
 
@@ -17,8 +17,7 @@ class BaseApiResponseViewSet(viewsets.ModelViewSet):
     自动将 CRUD 操作的响应包装为 ApiResponse 格式：
     {code: 0, message: "success", data: {...}}
 
-    perform_destroy 默认软删除：如果模型有 deleted_at 字段则软删除，
-    否则硬删除。
+    perform_destroy 默认执行物理删除；外键保护会阻止删除仍被业务历史引用的记录。
 
     子类可通过设置 service 属性启用 Service/Repository 模式：
         class MyViewSet(BaseApiResponseViewSet):
@@ -65,16 +64,7 @@ class BaseApiResponseViewSet(viewsets.ModelViewSet):
         return ApiResponse.success(message="删除成功")
 
     def perform_destroy(self, instance):
-        # 软删除：如果模型有 deleted_at 字段则软删除，否则硬删除
-        if hasattr(instance, "deleted_at"):
-            instance.deleted_at = timezone.now()
-            update_fields = ["deleted_at", "updated_at"]
-            if hasattr(instance, "version"):
-                instance.version = (instance.version or 0) + 1
-                update_fields.append("version")
-            instance.save(update_fields=update_fields)
-        else:
-            instance.delete()
+        BaseRepository(type(instance)).hard_delete(instance)
 
 
 class ReadOnlyApiResponseViewSet(

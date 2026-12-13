@@ -45,6 +45,17 @@ class AcademicYearService(BaseService):
         """查询当前激活的学年"""
         return self.repository.get_active()
 
+    def _lock_status_transition(self) -> None:
+        """串行化学年状态切换，兼容 MySQL 不支持条件唯一约束的限制。
+
+        MySQL 会忽略 ``uk_status_active`` 这一条件唯一约束（W036）。在
+        activate/close 的事务中锁定同一条现存学年记录，保证经 Service 执行的
+        状态切换不会并发产生多个 ACTIVE 学年。目标学年存在时表中必有此行。
+        """
+        self.repository.get_queryset().select_for_update().order_by("id").values_list(
+            "id", flat=True
+        ).first()
+
     # ===== 创建 =====
 
     @transaction.atomic
@@ -107,7 +118,7 @@ class AcademicYearService(BaseService):
 
     @transaction.atomic
     def delete(self, pk: int) -> AcademicYear:
-        """软删除学年
+        """物理删除学年
 
         - ACTIVE 学年不允许删除
         """
@@ -117,8 +128,8 @@ class AcademicYearService(BaseService):
                 "激活中的学年不允许删除，请先关闭",
                 code=ErrorCode.ACADEMIC_YEAR_INACTIVE,
             )
-        self.repository.soft_delete(instance)
-        logger.info("AcademicYear soft deleted: id=%s", pk)
+        self.repository.hard_delete(instance)
+        logger.info("AcademicYear deleted: id=%s", pk)
         return instance
 
     # ===== 激活 =====
@@ -133,6 +144,7 @@ class AcademicYearService(BaseService):
         - 记录激活时间
         - 自动初始化系统状态（INIT）和调度配置（通过 SystemStateService 委托）
         """
+        self._lock_status_transition()
         instance = self.repository.get_by_id(pk)
 
         if instance.status == AcademicYearStatus.ACTIVE.value:
@@ -183,6 +195,7 @@ class AcademicYearService(BaseService):
         - 关闭后状态变为 ARCHIVED
         - 记录关闭时间
         """
+        self._lock_status_transition()
         instance = self.repository.get_by_id(pk)
 
         if instance.status != AcademicYearStatus.ACTIVE.value:

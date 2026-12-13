@@ -4,6 +4,8 @@ import re
 
 from rest_framework import serializers
 
+from apps.academic_year.models import AcademicYear
+from apps.common.enums import UserStatus as CanonicalUserStatus
 from constant.user_constant import UserRole, UserStatus
 
 
@@ -72,8 +74,12 @@ class UserUpdateSerializer(serializers.Serializer):
         return value
 
     def validate_status(self, value: int) -> int:
-        if value not in (UserStatus.ACTIVE, UserStatus.DISABLED):
-            raise serializers.ValidationError("状态无效：1=正常，0=禁用")
+        if value not in (
+            UserStatus.DISABLED,
+            UserStatus.ACTIVE,
+            CanonicalUserStatus.DISABLED.value,
+        ):
+            raise serializers.ValidationError("状态无效：0=未激活，1=启用，2=禁用")
         return value
 
 
@@ -102,6 +108,21 @@ class UserListQuerySerializer(serializers.Serializer):
     """用户列表查询参数校验"""
     page = serializers.IntegerField(required=False, default=1, min_value=1)
     page_size = serializers.IntegerField(required=False, default=20, min_value=1, max_value=100)
+
+
+class BatchUserStatusSerializer(serializers.Serializer):
+    """批量启用/禁用学生账号；其他角色不接受此批量状态操作。"""
+    user_ids = serializers.ListField(
+        child=serializers.IntegerField(min_value=1),
+        min_length=1,
+        max_length=100,
+    )
+    status = serializers.ChoiceField(choices=(1, 2))
+
+    def validate_user_ids(self, value):
+        if len(value) != len(set(value)):
+            raise serializers.ValidationError("user_ids 不能包含重复账号")
+        return value
 
 
 # ====================================================================
@@ -190,10 +211,28 @@ class TeacherCreateSerializer(serializers.Serializer):
     college = serializers.CharField(max_length=COLLEGE_MAX_LENGTH, required=True)
     title = serializers.CharField(max_length=TITLE_MAX_LENGTH, required=False, allow_blank=True, default='')
     research_area = serializers.CharField(max_length=RESEARCH_AREA_MAX_LENGTH, required=False, allow_blank=True, default='')
+    responsible_majors = serializers.ListField(child=serializers.CharField(max_length=128), required=False)
     profile = serializers.CharField(required=False, allow_null=True, allow_blank=True)
     graduation_direction = serializers.CharField(max_length=GRADUATION_DIRECTION_MAX_LENGTH, required=False, allow_null=True, allow_blank=True)
     thesis_topic = serializers.CharField(max_length=THESIS_TOPIC_MAX_LENGTH, required=False, allow_null=True, allow_blank=True)
     student_requirement = serializers.CharField(max_length=STUDENT_REQUIREMENT_MAX_LENGTH, required=False, allow_null=True, allow_blank=True)
+    academic_year = serializers.IntegerField(required=False, min_value=1)
+    max_quota = serializers.IntegerField(required=False, min_value=0, max_value=99)
+
+    def validate(self, attrs):
+        has_year = "academic_year" in attrs
+        has_quota = "max_quota" in attrs
+        if has_year != has_quota:
+            raise serializers.ValidationError(
+                {"academic_year": "academic_year 与 max_quota 必须同时提供"}
+            )
+        if has_year and not AcademicYear.objects.filter(
+            pk=attrs["academic_year"]
+        ).exists():
+            raise serializers.ValidationError(
+                {"academic_year": "所选学年不存在"}
+            )
+        return attrs
 
     def validate_username(self, value: str) -> str:
         if not USERNAME_PATTERN.match(value):
@@ -231,6 +270,7 @@ class TeacherUpdateSerializer(serializers.Serializer):
     graduation_direction = serializers.CharField(max_length=GRADUATION_DIRECTION_MAX_LENGTH, required=False, allow_null=True, allow_blank=True)
     thesis_topic = serializers.CharField(max_length=THESIS_TOPIC_MAX_LENGTH, required=False, allow_null=True, allow_blank=True)
     student_requirement = serializers.CharField(max_length=STUDENT_REQUIREMENT_MAX_LENGTH, required=False, allow_null=True, allow_blank=True)
+    responsible_majors = serializers.ListField(child=serializers.CharField(max_length=128), required=False)
 
 
 class TeacherListQuerySerializer(serializers.Serializer):

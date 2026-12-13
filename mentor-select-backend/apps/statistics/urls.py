@@ -5,11 +5,13 @@ from .views import (
     AdmissionStatisticsView,
     ApplicationStatisticsView,
     DashboardStatisticsView,
+    StudentClassStatisticsView,
     TeacherQuotaStatisticsView,
 )
 
 urlpatterns = [
     path("dashboard/", DashboardStatisticsView.as_view(), name="stats-dashboard"),
+    path("students/classes/", StudentClassStatisticsView.as_view(), name="stats-student-classes"),
     path(
         "applications/",
         ApplicationStatisticsView.as_view(),

@@ -7,6 +7,7 @@ from .data_schema import (  # noqa: F401
     AdminCreateSerializer,
     AdminListQuerySerializer,
     AdminUpdateSerializer,
+    BatchUserStatusSerializer,
     ChangePasswordSerializer,
     IdSerializer,
     LoginSerializer,

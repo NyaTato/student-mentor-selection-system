@@ -3,6 +3,48 @@
 from django.db import migrations, models
 
 
+def add_department_column_if_missing(apps, schema_editor):
+    """Reconcile schemas where ``department`` predates migration tracking.
+
+    The school MySQL schema already has this nullable column while its
+    ``django_migrations`` table does not record this migration. Fresh databases
+    still receive the column here. Existing data is never rewritten.
+
+    This operation is intentionally irreversible: the migration cannot know
+    whether an existing column predates it, so a reverse operation must not
+    drop a column that may contain school data.
+    """
+    StudentProfile = apps.get_model("students", "StudentProfile")
+    table_name = StudentProfile._meta.db_table
+    connection = schema_editor.connection
+
+    with connection.cursor() as cursor:
+        table_names = set(connection.introspection.table_names(cursor))
+        if table_name not in table_names:
+            raise RuntimeError(
+                f"Expected table {table_name!r} before adding department"
+            )
+        existing_columns = {
+            column.name
+            for column in connection.introspection.get_table_description(
+                cursor, table_name
+            )
+        }
+
+    if "department" in existing_columns:
+        return
+
+    field = models.CharField(
+        max_length=128,
+        null=True,
+        blank=True,
+        verbose_name="院系",
+    )
+    field.set_attributes_from_name("department")
+    field.model = StudentProfile
+    schema_editor.add_field(StudentProfile, field)
+
+
 class Migration(migrations.Migration):
 
     dependencies = [
@@ -10,9 +52,21 @@ class Migration(migrations.Migration):
     ]
 
     operations = [
-        migrations.AddField(
-            model_name='studentprofile',
-            name='department',
-            field=models.CharField(blank=True, max_length=128, null=True, verbose_name='院系'),
+        migrations.SeparateDatabaseAndState(
+            database_operations=[
+                migrations.RunPython(add_department_column_if_missing),
+            ],
+            state_operations=[
+                migrations.AddField(
+                    model_name="studentprofile",
+                    name="department",
+                    field=models.CharField(
+                        blank=True,
+                        max_length=128,
+                        null=True,
+                        verbose_name="院系",
+                    ),
+                ),
+            ],
         ),
     ]

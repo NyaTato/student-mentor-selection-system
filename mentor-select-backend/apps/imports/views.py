@@ -10,6 +10,7 @@ from django.http import HttpResponse
 from drf_spectacular.utils import OpenApiTypes, extend_schema, extend_schema_view
 from rest_framework.parsers import MultiPartParser
 from rest_framework.permissions import IsAuthenticated
+from rest_framework.decorators import action
 from rest_framework.views import APIView
 from urllib.parse import quote
 
@@ -28,6 +29,7 @@ from apps.imports.services import (
     ImportLogService,
     ImportTaskService,
 )
+from apps.imports.excel.constants import get_columns
 
 import_task_service = ImportTaskService()
 import_log_service = ImportLogService()
@@ -60,6 +62,28 @@ class ImportTaskViewSet(ReadOnlyApiResponseViewSet):
         if role:
             queryset = queryset.filter(role=role)
         return queryset
+
+    @action(detail=True, methods=["post"], url_path="retry")
+    def retry(self, request, pk=None):
+        task = self.get_object()
+        from apps.durable_tasks.models import DurableTask
+        from apps.durable_tasks.serializers import DurableTaskSerializer
+        from apps.durable_tasks.services import DurableTaskService
+
+        durable = DurableTask.objects.filter(
+            task_type="excel_import", payload__import_task_id=task.pk,
+        ).order_by("-id").first()
+        if durable is None:
+            return ApiResponse.error(message="没有可重试的异步任务", http_status_code=409)
+        if durable.status != "FAILED":
+            return ApiResponse.error(message="该导入失败属于文件或业务校验结果，请修正文件后重新导入", http_status_code=409)
+        try:
+            retry_task = DurableTaskService.retry(durable.pk, requested_by=request.user)
+        except ValueError as exc:
+            return ApiResponse.error(message=str(exc), http_status_code=409)
+        return ApiResponse.accepted(
+            data=DurableTaskSerializer(retry_task).data, message="导入任务已重新排队",
+        )
 
 
 @extend_schema_view(
@@ -116,21 +140,42 @@ class ExcelUploadView(APIView):
         file_name = file.name
         file_size = file.size
 
-        # 执行导入
-        task = excel_import_service.upload_and_import(
+        # Persist the upload and task, then return immediately; an independent
+        # MySQL-polling worker performs parsing and row transactions.
+        task = excel_import_service.queue_upload(
             file_content=file_content,
             file_name=file_name,
             file_size=file_size,
             role=role,
             academic_year_id=academic_year_id,
             triggered_by=request.user,
+            preview_token=serializer.validated_data.get("preview_token"),
         )
 
         # 返回任务详情
         task_serializer = ImportTaskSerializer(task)
         return ApiResponse.created(
-            data=task_serializer.data, message="导入完成"
+            data=task_serializer.data, message="导入任务已创建"
         )
+
+
+class ExcelPreviewView(APIView):
+    """Validate and preview the supplied teacher roster without writing data."""
+
+    permission_classes = [IsAuthenticated, IsAdmin]
+    parser_classes = [MultiPartParser]
+
+    @extend_schema(tags=["导入管理"], summary="预览导师资料 Excel", request=ExcelUploadSerializer)
+    def post(self, request):
+        serializer = ExcelUploadSerializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
+        content = serializer.validated_data["file"].read()
+        result = excel_import_service.preview_teacher_roster(
+            file_content=content,
+            role=serializer.validated_data["role"],
+            academic_year_id=serializer.validated_data["academic_year"],
+        )
+        return ApiResponse.success(data=result, message="预览完成；尚未创建任务或修改导师资料")
 
 
 class ExcelTemplateView(APIView):
@@ -149,16 +194,15 @@ class ExcelTemplateView(APIView):
     )
     def get(self, request):
         role = int(request.query_params.get("role", 0))
-        if role not in (
-            UserRole.STUDENT.value,
-            UserRole.TEACHER.value,
-            UserRole.ADMIN.value,
-        ):
+        if role not in (UserRole.STUDENT.value, UserRole.TEACHER.value, UserRole.ADMIN.value):
             return ApiResponse.error(
                 code=ErrorCode.PARAM_INVALID,
                 message="role 参数必须是 1(学生)、2(导师) 或 3(管理员)",
             )
 
+        template_mode = request.query_params.get("mode")
+        if template_mode is not None:
+            return ApiResponse.error(code=ErrorCode.PARAM_INVALID, message="仅提供原版单工作表导入模板")
         content = excel_import_service.generate_template(role)
 
         role_names = {
@@ -184,6 +228,38 @@ class ExcelTemplateView(APIView):
             f"filename*=UTF-8''{quote(utf8_filename)}"
         )
         return response
+
+
+class ExcelTemplateFieldsView(APIView):
+    """Return the exact field definitions used to generate role templates."""
+
+    permission_classes = [IsAuthenticated, IsAdmin]
+
+    @extend_schema(tags=["导入管理"], summary="查询导入模板字段说明")
+    def get(self, request):
+        try:
+            role = int(request.query_params.get("role", 0))
+            columns = get_columns(role)
+        except (TypeError, ValueError):
+            return ApiResponse.error(
+                code=ErrorCode.PARAM_INVALID,
+                message="role 参数必须是 1(学生)、2(导师) 或 3(管理员)",
+            )
+        if role not in (UserRole.STUDENT.value, UserRole.TEACHER.value, UserRole.ADMIN.value):
+            return ApiResponse.error(
+                code=ErrorCode.PARAM_INVALID,
+                message="role 参数必须是 1(学生)、2(导师) 或 3(管理员)",
+            )
+        fields = [
+            {
+                "field": field,
+                "header": f"{header}{'*' if required else ''}",
+                "required": required,
+                "description": description,
+            }
+            for field, header, required, _max_length, description in columns
+        ]
+        return ApiResponse.success(data=fields, message="模板字段说明查询成功")
 
 
 class ImportErrorReportView(APIView):

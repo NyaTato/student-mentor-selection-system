@@ -11,6 +11,7 @@ v1（/api/v1/...）保留同一批 View，作为兼容适配层（thin compatibi
 两条路径共享同一份实现与同一份数据 —— 因此 v1 与 v2 读取到的业务状态天然一致。
 """
 from django.urls import include, path
+from apps.users.urls_auth import urlpatterns as auth_urlpatterns
 
 from api.views.admin import (
     create_admin,
@@ -28,6 +29,8 @@ from api.views.student import (
     get_student_by_student_number,
     get_student_by_user_id,
     list_students,
+    first_round_student_report,
+    export_first_round_student_report,
     update_student,
     update_student_phone,
 )
@@ -42,6 +45,7 @@ from api.views.teacher import (
 )
 from api.views.user import (
     change_password,
+    batch_set_user_status,
     create_user,
     delete_user,
     disable_user,
@@ -54,6 +58,12 @@ from api.views.user import (
 )
 
 urlpatterns = [
+    path("tasks/", include("apps.durable_tasks.urls")),
+    # JWT authentication is shared with v1; the frontend uses the v2 prefix.
+    path("auth/", include((auth_urlpatterns, "auth"))),
+    path("imports/", include("apps.imports.urls")),
+    path("teams/", include("apps.teams.urls")),
+    path("logs/", include("apps.logs.urls")),
     # 健康检查
     path("smoke", smoke, name="api_smoke"),
 
@@ -67,10 +77,13 @@ urlpatterns = [
     path("users/<int:user_id>/reset_password", reset_password, name="api_user_reset_password"),
     path("users/<int:user_id>/disable", disable_user, name="api_user_disable"),
     path("users/<int:user_id>/enable", enable_user, name="api_user_enable"),
+    path("users/batch-status", batch_set_user_status, name="api_user_batch_status"),
     path("users/<int:user_id>/delete", delete_user, name="api_user_delete"),
 
     # ===== Student 学生管理 =====
     path("students/list", list_students, name="api_student_list"),
+    path("students/first-round-report", first_round_student_report, name="api_student_first_round_report"),
+    path("students/first-round-report/export", export_first_round_student_report, name="api_student_first_round_report_export"),
     path("students/create", create_student, name="api_student_create"),
     path("students/<int:student_id>", get_student, name="api_student_detail"),
     path("students/by_user/<int:user_id>", get_student_by_user_id, name="api_student_by_user"),

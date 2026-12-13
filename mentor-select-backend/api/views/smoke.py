@@ -29,9 +29,10 @@ def smoke(request):
     db_latency_ms = 0
     try:
         start = time.time()
-        with connections["default"].cursor() as cursor:
-            cursor.execute("SELECT 1")
-            cursor.fetchone()
+        database = connections["default"]
+        database.ensure_connection()
+        if not database.is_usable():
+            raise OperationalError("Database connection is not usable")
         db_latency_ms = round((time.time() - start) * 1000, 2)
     except OperationalError:
         db_status = "fail"

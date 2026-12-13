@@ -267,6 +267,9 @@ class AdmissionService(BaseService):
         self._assert_user_can_participate(
             getattr(teacher, "user", None), "导师"
         )
+        from apps.teachers.services import TeacherProfileService
+        if not TeacherProfileService.is_eligible_for_major(teacher_id, student.major):
+            raise BusinessException("导师未负责该学生所属专业", code=ErrorCode.PERMISSION_DENIED)
 
         admission = self.repository.create(
             academic_year_id=academic_year_id,
@@ -327,19 +330,6 @@ class AdmissionService(BaseService):
                 code=ErrorCode.PERMISSION_DENIED,
             )
 
-        # 系统状态：允许 AUTO_ASSIGN / FINISHED
-        state = self._system_state_repo.get_by_academic_year(academic_year_id)
-        if state is None:
-            raise NotFoundError(f"学年 {academic_year_id} 未初始化系统状态")
-        allowed = (
-            SystemStateValue.AUTO_ASSIGN.value,
-            SystemStateValue.FINISHED.value,
-        )
-        if state.current_state not in allowed:
-            raise StateTransitionError(
-                "当前系统状态不允许人工分配（仅允许 AUTO_ASSIGN / FINISHED）"
-            )
-
         # 角色校验（在加锁前做便宜校验，避免无谓加锁）
         student_user = self._get_user(student_id)
         if student_user is None or student_user.role != UserRole.STUDENT.value:
@@ -352,6 +342,38 @@ class AdmissionService(BaseService):
             raise BusinessException(
                 "指定用户不是导师",
                 code=ErrorCode.ROLE_MISMATCH,
+            )
+
+        # Match application writes' lock order so a rollback cannot race a
+        # stale AUTO_ASSIGN read and commit an admission after leaving the phase.
+        self.lock_student(student_id)
+        state = self._system_state_repo.get_by_academic_year_for_update(
+            academic_year_id
+        )
+        if state is None:
+            raise NotFoundError(f"学年 {academic_year_id} 未初始化系统状态")
+        allowed = (
+            SystemStateValue.AUTO_ASSIGN.value,
+            SystemStateValue.FINISHED.value,
+        )
+        if state.current_state not in allowed:
+            raise StateTransitionError(
+                "当前系统状态不允许人工分配（仅允许 AUTO_ASSIGN / FINISHED）"
+            )
+
+        # Team members must be allocated as one atomic group. Keep this check
+        # after the student/year locks: team membership mutations use the same
+        # lock order, so an individual assignment cannot race a join/leave and
+        # split an otherwise valid team allocation.
+        from apps.teams.models import TeamMembership
+
+        if TeamMembership.objects.filter(
+            academic_year_id=academic_year_id,
+            student_id=student_id,
+        ).exists():
+            raise BusinessException(
+                "该学生属于有效队伍，请使用整队分配",
+                code=ErrorCode.CONFLICT,
             )
 
         admission = self.allocate(
@@ -474,6 +496,7 @@ class AutoAssignmentResult:
     failed_count: int = 0
     is_dry_run: bool = False
     is_all_assigned: bool = False
+    cancelled: bool = False
     previews: list[AssignmentPreview] = field(default_factory=list)
     error: str | None = None
 
@@ -500,6 +523,10 @@ class AutoAssignmentService:
         academic_year_id: int,
         triggered_by: int | None = None,
         dry_run: bool = False,
+        heartbeat=None,
+        cancelled=None,
+        durable_task_id: int | None = None,
+        execution_task_id: int | None = None,
     ) -> AutoAssignmentResult:
         """执行自动分配
 
@@ -523,7 +550,10 @@ class AutoAssignmentService:
         start = time.perf_counter()
         success = False
         try:
-            result = cls._do_run(academic_year_id, triggered_by, dry_run, lock)
+            result = cls._do_run(
+                academic_year_id, triggered_by, dry_run, lock, heartbeat,
+                cancelled, durable_task_id, execution_task_id,
+            )
             success = True
             return result
         except Exception as exc:
@@ -545,29 +575,117 @@ class AutoAssignmentService:
         triggered_by: int | None,
         dry_run: bool,
         lock: DistributedLock,
+        heartbeat=None,
+        cancelled=None,
+        durable_task_id: int | None = None,
+        execution_task_id: int | None = None,
     ) -> AutoAssignmentResult:
         """核心分配逻辑"""
 
-        # 2. 校验 system_state = AUTO_ASSIGN
-        state_service = SystemStateService()
-        if not state_service.is_state(academic_year_id, SystemStateValue.AUTO_ASSIGN.value):
-            raise StateTransitionError(
-                f"当前状态不是 AUTO_ASSIGN，无法执行自动分配: year={academic_year_id}"
-            )
+        # Serialize the team-assignment gate with team final allocation and
+        # system-state changes. The lock is short-lived; AUTO_ASSIGN itself
+        # forbids creating/changing teams, so an empty gate stays stable.
+        from apps.system.models import SystemState
 
-        # 3. 校验当前无运行中自动分配任务
         log_repo = AutoAssignmentLogRepository()
-        running_logs = log_repo.get_running_by_year(academic_year_id)
-        if running_logs.exists():
-            raise BusinessException(
-                f"已有运行中的自动分配任务: year={academic_year_id}"
-            )
+        triggered_user = None
+        log = None
+        completed_result = None
+        with transaction.atomic():
+            state = SystemState.objects.select_for_update().filter(
+                academic_year_id=academic_year_id
+            ).first()
+            if durable_task_id is not None:
+                log = AutoAssignmentLog.objects.select_for_update().filter(
+                    durable_task_id=durable_task_id,
+                ).first()
+                if log and log.academic_year_id != academic_year_id:
+                    raise BusinessException("自动分配任务与批次学年不一致")
+                if log and log.status in (
+                    AutoAssignmentStatus.SUCCESS.value,
+                    AutoAssignmentStatus.PARTIAL.value,
+                ):
+                    # The business batch may have committed and advanced the
+                    # phase before the worker persisted its task result. A
+                    # reclaimed task must report that result without rerunning
+                    # the business operation or requiring the old phase.
+                    completed_result = AutoAssignmentResult(
+                        log_id=log.pk, total_unassigned=log.total_unassigned,
+                        assigned_count=log.assigned_count,
+                        failed_count=log.failed_count,
+                        is_all_assigned=log.failed_count == 0,
+                    )
+                elif log and log.status == AutoAssignmentStatus.RUNNING.value:
+                    if log_repo.get_running_by_year(academic_year_id).exclude(pk=log.pk).exists():
+                        raise BusinessException("发现其他运行中的自动分配批次，拒绝并行恢复")
+            if completed_result is None:
+                if not state or state.current_state != SystemStateValue.AUTO_ASSIGN.value:
+                    raise StateTransitionError(
+                        f"当前状态不是 AUTO_ASSIGN，无法执行自动分配: year={academic_year_id}"
+                    )
+                team_guard = cls.team_assignment_guard(academic_year_id)
+                if team_guard["blocked"]:
+                    raise BusinessException(
+                        team_guard["message"], code=ErrorCode.STATE_NOT_ALLOWED
+                    )
+
+            if completed_result is None and not dry_run:
+                from apps.users.repositories import UserRepository
+
+                if triggered_by:
+                    triggered_user = UserRepository().get_by_id_or_none(triggered_by)
+                    if triggered_user is None:
+                        logger.warning("Triggered user not found: id=%s", triggered_by)
+                if log and log.status == AutoAssignmentStatus.REVOKED.value:
+                    raise BusinessException("该自动分配批次已撤销，不能由任务重放")
+                if log and log.status != AutoAssignmentStatus.RUNNING.value:
+                    log.status = AutoAssignmentStatus.RUNNING.value
+                    log.finished_at = None
+                    log.failed_count = 0
+                    log.save(update_fields=("status", "finished_at", "failed_count", "updated_at"))
+                elif durable_task_id is not None and log is None:
+                    running_logs = list(log_repo.get_running_by_year(academic_year_id).select_for_update()[:2])
+                    if len(running_logs) > 1:
+                        raise BusinessException("发现多个运行中自动分配批次，拒绝自动恢复")
+                    if running_logs:
+                        # A prior process may have committed admissions and
+                        # died before writing its durable task result. The
+                        # active task is serialized per academic year, so
+                        # adopt its one unfinished batch and resume it.
+                        log = running_logs[0]
+                        log.durable_task_id = durable_task_id
+                        log.save(update_fields=("durable_task", "updated_at"))
+                if log is None:
+                    if log_repo.get_running_by_year(academic_year_id).exists():
+                        raise BusinessException(
+                            f"已有运行中的自动分配任务: year={academic_year_id}"
+                        )
+                    log = log_repo.create(
+                        academic_year_id=academic_year_id,
+                        durable_task_id=durable_task_id,
+                        status=AutoAssignmentStatus.RUNNING.value,
+                        total_unassigned=0,
+                        triggered_by=triggered_user,
+                        started_at=timezone.now(),
+                    )
+
+        if completed_result is not None:
+            return completed_result
+
+        state_service = SystemStateService()
 
         # 4. 查询未分配学生列表（当前学年无 admission）
-        unassigned_students = cls._get_unassigned_students(academic_year_id)
-
-        # 5. 查询有剩余名额的导师列表
-        available_teachers = cls._get_available_teachers(academic_year_id)
+        try:
+            unassigned_students = cls._get_unassigned_students(academic_year_id)
+            # 查询有剩余名额的导师列表
+            available_teachers = cls._get_available_teachers(academic_year_id)
+        except Exception:
+            if log is not None:
+                log_repo.update(log, {
+                    "status": AutoAssignmentStatus.FAILED.value,
+                    "finished_at": timezone.now(),
+                })
+            raise
 
         # Dry Run: 仅返回预览，不实际分配
         if dry_run:
@@ -589,31 +707,34 @@ class AutoAssignmentService:
             "teachers": len(available_teachers),
         })
         try:
-            # 6. 创建 auto_assignment_log
-            from apps.users.repositories import UserRepository
-
-            user_repo = UserRepository()
-            triggered_user = None
-            if triggered_by:
-                triggered_user = user_repo.get_by_id_or_none(triggered_by)
-                if triggered_user is None:
-                    logger.warning("Triggered user not found: id=%s", triggered_by)
-
-            log = log_repo.create(
-                academic_year_id=academic_year_id,
-                status=AutoAssignmentStatus.RUNNING.value,
-                total_unassigned=len(unassigned_students),
-                triggered_by=triggered_user,
-                started_at=timezone.now(),
+            # The RUNNING row is inserted while the locked phase row is held;
+            # this also prevents a concurrent phase rollback from opening team edits.
+            already_assigned = Admission.objects.filter(
+                auto_assignment_log_id=log.id,
+                source=AdmissionSource.AUTO_ASSIGNED.value,
+            ).count()
+            total_unassigned = max(
+                log.total_unassigned, already_assigned + len(unassigned_students),
             )
+            log_repo.update(log, {"total_unassigned": total_unassigned})
 
             result = AutoAssignmentResult(
                 log_id=log.id,
-                total_unassigned=len(unassigned_students),
+                total_unassigned=total_unassigned,
+                assigned_count=already_assigned,
             )
 
             # 7. 对每个未分配学生（独立事务）
-            for student in unassigned_students:
+            was_cancelled = False
+            for index, student in enumerate(unassigned_students):
+                if heartbeat and not heartbeat():
+                    was_cancelled = True
+                    result.failed_count += len(unassigned_students) - index
+                    break
+                if cancelled and cancelled():
+                    was_cancelled = True
+                    result.failed_count += len(unassigned_students) - index
+                    break
                 success = cls._assign_single_student(
                     academic_year_id, student, log.id
                 )
@@ -639,9 +760,13 @@ class AutoAssignmentService:
 
             # 9. 若全部学生已分配，状态转换 AUTO_ASSIGN → FINISHED
             result.is_all_assigned = result.failed_count == 0
-            if result.is_all_assigned:
+            result.cancelled = was_cancelled
+            if result.is_all_assigned and not was_cancelled:
                 try:
-                    state_service.forward(academic_year_id, operator_user=triggered_user)
+                    state_service.forward(
+                        academic_year_id, operator_user=triggered_user,
+                        auto_assignment_task_id=execution_task_id,
+                    )
                     logger.info(
                         "Auto assignment completed, state -> FINISHED: year=%s",
                         academic_year_id,
@@ -661,6 +786,17 @@ class AutoAssignmentService:
             )
 
             return result
+        except Exception:
+            if log is not None:
+                try:
+                    log_repo.update(log, {
+                        "status": AutoAssignmentStatus.FAILED.value,
+                        "failed_count": len(unassigned_students),
+                        "finished_at": timezone.now(),
+                    })
+                except Exception:
+                    logger.exception("Could not mark interrupted auto assignment failed: log_id=%s", log.id)
+            raise
         finally:
             MetricsService.record_assignment_end()
 
@@ -716,9 +852,14 @@ class AutoAssignmentService:
 
         for student in students:
             # 找剩余名额最多的导师
-            available = [t for t in sorted_teachers if teacher_remaining[t["teacher_id"]] > 0]
+            from apps.teachers.services import TeacherProfileService
+            available = [
+                t for t in sorted_teachers
+                if teacher_remaining[t["teacher_id"]] > 0
+                and TeacherProfileService.is_eligible_for_major(t["teacher_id"], student.major)
+            ]
             if not available:
-                break
+                continue
 
             # 取第一个（剩余名额最多 + teacher_number 最小）
             teacher = available[0]
@@ -778,7 +919,7 @@ class AutoAssignmentService:
                         return False
 
                     # 锁名额行 + 当前读计数，选剩余名额最多的导师
-                    teacher = cls._select_teacher_with_lock(academic_year_id)
+                    teacher = cls._select_teacher_with_lock(academic_year_id, student.major)
                     if not teacher or teacher["remaining_quota"] <= 0:
                         logger.warning(
                             "No available teacher for student=%s",
@@ -818,7 +959,7 @@ class AutoAssignmentService:
         return False
 
     @staticmethod
-    def _select_teacher_with_lock(academic_year_id: int) -> dict | None:
+    def _select_teacher_with_lock(academic_year_id: int, major_name: str | None = None) -> dict | None:
         """选择导师（带行锁 + 当前读计数）
 
         依据 DATABASE.md 7.7 第 7a 步：
@@ -834,6 +975,9 @@ class AutoAssignmentService:
         """
         quota_repo = TeacherQuotaRepository()
         teachers = quota_repo.list_with_remaining(academic_year_id, for_update=True)
+        if major_name is not None:
+            from apps.teachers.services import TeacherProfileService
+            teachers = [t for t in teachers if TeacherProfileService.is_eligible_for_major(t["teacher_id"], major_name)]
         # 只返回有剩余名额的，取第一个（已按剩余名额降序+teacher_number升序排序）
         available = [t for t in teachers if t["remaining_quota"] > 0]
         return available[0] if available else None
@@ -953,6 +1097,7 @@ class AutoAssignmentService:
                 "previews": [...],
             }
         """
+        team_guard = cls.team_assignment_guard(academic_year_id)
         unassigned_students = cls._get_unassigned_students(academic_year_id)
         available_teachers = cls._get_available_teachers(academic_year_id)
         previews = cls._generate_preview(unassigned_students, available_teachers)
@@ -961,6 +1106,10 @@ class AutoAssignmentService:
             "total_unassigned": len(unassigned_students),
             "available_teachers": len(available_teachers),
             "total_remaining_quota": sum(t["remaining_quota"] for t in available_teachers),
+            "team_assignment_blocked": team_guard["blocked"],
+            "pending_team_count": team_guard["pending_team_count"],
+            "team_block_message": team_guard["message"],
+            "team_issues": team_guard["teams"],
             "previews": [
                 {
                     "student_id": p.student_id,
@@ -973,3 +1122,90 @@ class AutoAssignmentService:
                 for p in previews
             ],
         }
+
+    @classmethod
+    def team_assignment_guard(cls, academic_year_id: int) -> dict:
+        """Describe active teams that must be resolved before individual auto-allocation.
+
+        MySQL data remains authoritative. A team is complete only when every
+        current member has exactly one admission and all those admissions use
+        the same teacher. Corrupt membership/admission data and dissolved
+        teams with live applications are surfaced as blockers for admin review.
+        """
+        from apps.teams.models import StudentTeam, TeamApplication
+
+        teams = list(
+            StudentTeam.objects.filter(academic_year_id=academic_year_id)
+            .prefetch_related("memberships__student__user", "applications")
+            .order_by("team_no", "id")
+        )
+        if not teams:
+            return {"blocked": False, "pending_team_count": 0, "message": "", "teams": []}
+
+        members_by_team = {
+            team.pk: [membership.student for membership in team.memberships.all()]
+            for team in teams
+        }
+        student_ids = [
+            student.pk for members in members_by_team.values() for student in members
+        ]
+        admissions = list(
+            Admission.objects.filter(
+                academic_year_id=academic_year_id, student_id__in=student_ids
+            ).values("student_id", "teacher_id")
+        )
+        admissions_by_student: dict[int, list[int]] = {}
+        for admission in admissions:
+            admissions_by_student.setdefault(admission["student_id"], []).append(admission["teacher_id"])
+
+        issues = []
+        for team in teams:
+            members = members_by_team.get(team.pk, [])
+            live_application = any(
+                app.status in (TeamApplication.Status.PENDING, TeamApplication.Status.APPROVED)
+                for app in team.applications.all()
+            )
+            assigned_teachers = []
+            complete = bool(members)
+            for member in members:
+                member_admissions = admissions_by_student.get(member.pk, [])
+                if len(member_admissions) != 1:
+                    complete = False
+                if member_admissions:
+                    assigned_teachers.extend(member_admissions)
+
+            reason = ""
+            if team.status == StudentTeam.Status.DISSOLVED and live_application:
+                reason = "已解散队伍仍存在有效志愿，需管理员核查"
+            elif team.status != StudentTeam.Status.ACTIVE:
+                continue
+            elif len(members) != team.active_member_count or not 1 <= len(members) <= 5:
+                reason = "队伍成员数量与有效成员记录不一致，需管理员核查"
+            elif any(
+                member.user.role != UserRole.STUDENT.value
+                or member.user.status != UserStatus.ACTIVE.value
+                or not member.user.is_active
+                for member in members
+            ):
+                reason = "队伍包含已停用或角色异常的学生，需管理员核查"
+            elif complete and len(set(assigned_teachers)) == 1 and len(assigned_teachers) == len(members):
+                continue
+            elif assigned_teachers:
+                reason = "队伍已有部分或不一致的录取记录，需管理员核查"
+            else:
+                reason = "队伍尚未完成整队最终分配"
+
+            issues.append({
+                "team_id": team.pk,
+                "team_no": team.team_no,
+                "member_count": len(members),
+                "status": team.status,
+                "reason": reason,
+            })
+
+        count = len(issues)
+        message = (
+            f"有 {count} 支队伍尚未完成整队分配或存在数据异常。请先在“人工分配”中完成整队分配；自动分配暂不可执行。"
+            if count else ""
+        )
+        return {"blocked": count > 0, "pending_team_count": count, "message": message, "teams": issues}

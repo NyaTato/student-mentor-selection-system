@@ -21,6 +21,9 @@ class StudentProfileSerializer(serializers.ModelSerializer):
             "name",
             "major",
             "class_name",
+            "department",
+            "phone",
+            "email",
             "username",
             "role_display",
             "version",
@@ -57,6 +60,9 @@ class StudentProfileCreateSerializer(serializers.ModelSerializer):
             "name",
             "major",
             "class_name",
+            "department",
+            "phone",
+            "email",
         )
 
     def validate_student_number(self, value):
@@ -78,6 +84,9 @@ class StudentProfileUpdateSerializer(serializers.ModelSerializer):
             "name",
             "major",
             "class_name",
+            "department",
+            "phone",
+            "email",
         )
 
     def validate_student_number(self, value):

@@ -3,7 +3,8 @@
 """
 from __future__ import annotations
 
-from django.db.models import Count, QuerySet
+from django.db.models import Count, F, QuerySet
+from django.utils import timezone
 
 from apps.applications.models import Application
 from apps.common.enums import ApplicationRound, ApplicationStatus
@@ -55,9 +56,30 @@ class ApplicationRepository(BaseRepository):
                 academic_year_id=academic_year_id,
                 student_id=student_id,
                 round=round_value,
+                status__in=(ApplicationStatus.PENDING.value, ApplicationStatus.APPROVED.value),
             )
             .first()
         )
+
+    def compare_and_swap_update(
+        self, pk: int, expected_version: int, fields: dict
+    ) -> Application | None:
+        """Atomically update an application only at the version the client read."""
+        updates = dict(fields)
+        updates["version"] = F("version") + 1
+        updates["updated_at"] = timezone.now()
+        updated = self.model.objects.filter(
+            pk=pk, version=expected_version
+        ).update(**updates)
+        if updated != 1:
+            return None
+        return self.model.objects.filter(pk=pk).first()
+
+    def bump_version_if_matches(self, pk: int, expected_version: int) -> bool:
+        """CAS guard for a second-round cancellation before its atomic deletion."""
+        return self.model.objects.filter(
+            pk=pk, version=expected_version
+        ).update(version=F("version") + 1, updated_at=timezone.now()) == 1
 
     def get_by_year_student_round(
         self,
@@ -70,7 +92,7 @@ class ApplicationRepository(BaseRepository):
             academic_year_id=academic_year_id,
             student_id=student_id,
             round=round_value,
-        ).first()
+        ).order_by("-created_at", "-pk").first()
 
     def list_by_student(self, student_id: int, academic_year_id: int | None = None):
         """查询学生的所有申请"""
@@ -87,7 +109,11 @@ class ApplicationRepository(BaseRepository):
         status: int | None = None,
     ):
         """查询导师收到的申请"""
-        qs = self.get_queryset().filter(teacher_id=teacher_id)
+        from apps.teams.models import TeamApplicationMember
+
+        qs = self.get_queryset().filter(teacher_id=teacher_id).exclude(
+            pk__in=TeamApplicationMember.objects.values("individual_application_id")
+        )
         if academic_year_id:
             qs = qs.filter(academic_year_id=academic_year_id)
         if round_value:
@@ -104,6 +130,14 @@ class ApplicationRepository(BaseRepository):
             round=round_value,
             status=ApplicationStatus.PENDING.value,
         )
+
+    def has_pending_first_round(self, academic_year_id: int) -> bool:
+        """Return whether a first-round application still awaits teacher review."""
+        return self.model.objects.filter(
+            academic_year_id=academic_year_id,
+            round=ApplicationRound.FIRST_ROUND.value,
+            status=ApplicationStatus.PENDING.value,
+        ).exists()
 
     def count_approved_by_teacher(
         self, teacher_id: int, academic_year_id: int, round_value: int | None = None

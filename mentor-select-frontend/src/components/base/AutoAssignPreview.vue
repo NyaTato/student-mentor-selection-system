@@ -16,6 +16,13 @@ interface PreviewTeacher {
   currentAdmitted: number
 }
 
+interface TeamIssue {
+  team_id: number
+  team_no: string
+  member_count: number
+  reason: string
+}
+
 defineProps<{
   totalCandidates: number
   assignableCount: number
@@ -23,6 +30,11 @@ defineProps<{
   isInsufficient: boolean
   topTeachers: PreviewTeacher[]
   loading?: boolean
+  teamBlocked?: boolean
+  teamBlockMessage?: string
+  teamGuardLoading?: boolean
+  teamGuardError?: string
+  teamIssues?: TeamIssue[]
 }>()
 
 const emit = defineEmits<{
@@ -53,6 +65,21 @@ const emit = defineEmits<{
         </div>
       </div>
 
+      <div v-if="teamGuardLoading || teamGuardError || teamBlocked" class="preview-warning team-warning">
+        <el-icon class="warning-icon"><WarningFilled /></el-icon>
+        <div class="warning-body">
+          <StatusBadge variant="error" :label="teamGuardLoading ? '正在核对队伍' : '需先处理队伍'" />
+          <p class="warning-text">
+            {{ teamGuardLoading ? '正在读取当前学年的队伍最终分配状态。' : teamGuardError || teamBlockMessage }}
+          </p>
+          <ul v-if="teamIssues?.length" class="team-issues">
+            <li v-for="team in teamIssues" :key="team.team_id">
+              {{ team.team_no }} · {{ team.member_count }} 人：{{ team.reason }}
+            </li>
+          </ul>
+        </div>
+      </div>
+
       <!-- 中部：可分配导师列表（前 5 名） -->
       <div class="preview-teachers">
         <h4 class="preview-section-title">可分配导师（按剩余名额降序，前 5 名）</h4>
@@ -73,7 +100,7 @@ const emit = defineEmits<{
         <AppButton variant="secondary" @click="emit('cancel')">取消</AppButton>
         <AppButton
           variant="primary"
-          :disabled="loading || totalCandidates === 0 || topTeachers.length === 0"
+          :disabled="loading || teamGuardLoading || teamBlocked || Boolean(teamGuardError) || totalCandidates === 0 || topTeachers.length === 0"
           @click="emit('confirm')"
         >
           {{ loading ? '分配中…' : '确认执行自动分配' }}
@@ -148,6 +175,8 @@ const emit = defineEmits<{
   font-size: var(--text-body-sm);
   color: var(--color-ink);
 }
+
+.team-issues { margin: 0; padding-left: 18px; color: var(--color-ink-muted); font-size: var(--text-caption); line-height: 1.6; }
 
 .preview-teachers {
   display: flex;

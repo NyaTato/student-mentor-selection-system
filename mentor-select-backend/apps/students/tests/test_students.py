@@ -131,11 +131,12 @@ class TestStudentProfileService:
 
     def test_delete_student_profile(self, student_profile):
         service = StudentProfileService()
-        service.delete(student_profile.user_id)
-        # 软删除后默认 manager 不返回
-        assert not StudentProfile.objects.filter(
-            user_id=student_profile.user_id
+        user_id = student_profile.user_id
+        service.delete(user_id)
+        assert not StudentProfile.all_objects.filter(
+            user_id=user_id
         ).exists()
+        assert not User.all_objects.filter(pk=user_id).exists()
 
     def test_get_by_user_id(self, student_profile):
         service = StudentProfileService()

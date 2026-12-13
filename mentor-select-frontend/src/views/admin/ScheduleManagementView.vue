@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { onMounted, onUnmounted, ref } from 'vue'
+import { computed, onMounted, onUnmounted } from 'vue'
 import { useAdminStore } from '@/stores/admin'
 import type { SystemStateSchedule } from '@/types'
 import AppCard from '@/components/base/AppCard.vue'
@@ -44,8 +44,8 @@ async function handleToggleAuto(enabled: boolean) {
   await adminStore.toggleAutoSwitch(enabled)
 }
 
-const schedule = ref<SystemStateSchedule>(adminStore.systemStateSchedule)
-const lastUpdated = ref(adminStore.systemStateSchedule.updatedAt)
+const schedule = computed(() => adminStore.systemStateSchedule)
+const lastUpdated = computed(() => schedule.value?.updatedAt ?? null)
 </script>
 
 <template>
@@ -67,7 +67,8 @@ const lastUpdated = ref(adminStore.systemStateSchedule.updatedAt)
     <section class="section">
       <h2 class="section-title">当前状态概览</h2>
       <AppCard variant="default">
-        <div class="overview-grid">
+        <el-empty v-if="!adminStore.currentAcademicYearId" description="尚未配置学年。请先在学年管理中创建学年。" />
+        <div v-else class="overview-grid">
           <div class="overview-item">
             <span class="overview-label">系统状态</span>
             <span class="overview-value">{{ adminStore.currentStateLabel }}</span>
@@ -75,14 +76,14 @@ const lastUpdated = ref(adminStore.systemStateSchedule.updatedAt)
           <div class="overview-item">
             <span class="overview-label">自动切换</span>
             <span
-              :class="['overview-value', schedule.autoEnabled ? 'value-active' : 'value-inactive']"
+              :class="['overview-value', schedule?.autoEnabled ? 'value-active' : 'value-inactive']"
             >
-              {{ schedule.autoEnabled ? '已启用' : '已暂停' }}
+              {{ schedule ? (schedule.autoEnabled ? '已启用' : '已暂停') : '未配置' }}
             </span>
           </div>
           <div class="overview-item">
             <span class="overview-label">最后更新</span>
-            <span class="overview-value">{{ formatDateTime(lastUpdated) }}</span>
+            <span class="overview-value">{{ lastUpdated ? formatDateTime(lastUpdated) : '暂无' }}</span>
           </div>
           <div class="overview-item">
             <span class="overview-label">当前学年</span>
@@ -96,18 +97,23 @@ const lastUpdated = ref(adminStore.systemStateSchedule.updatedAt)
     <section class="section">
       <h2 class="section-title">自动切换配置</h2>
       <AppCard variant="default">
-        <ScheduleConfigTable
-          :schedule="schedule"
-          :current-state="adminStore.systemState"
-          :state-labels="adminStore.stateLabel"
-          @update:field="handleUpdateField"
-          @toggle-auto="handleToggleAuto"
-        />
+        <el-empty v-if="!adminStore.currentAcademicYearId" description="创建学年后可配置自动切换时间。" />
+        <template v-else>
+          <el-empty v-if="!schedule" description="当前学年尚未配置自动切换计划。" />
+          <ScheduleConfigTable
+            v-else
+            :schedule="schedule"
+            :current-state="adminStore.systemState"
+            :state-labels="adminStore.stateLabel"
+            @update:field="handleUpdateField"
+            @toggle-auto="handleToggleAuto"
+          />
+        </template>
       </AppCard>
     </section>
 
     <!-- 手动扫描 -->
-    <section class="section">
+    <section v-if="adminStore.currentAcademicYearId" class="section">
       <div class="manual-tick">
         <div class="manual-tick-info">
           <h3 class="manual-tick-title">手动触发扫描</h3>
@@ -125,7 +131,8 @@ const lastUpdated = ref(adminStore.systemStateSchedule.updatedAt)
 
 <style scoped>
 .page-container {
-  max-width: 1000px;
+  width: 100%;
+  max-width: none;
 }
 
 .page-header {

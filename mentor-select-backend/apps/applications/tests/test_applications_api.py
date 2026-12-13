@@ -17,12 +17,15 @@
 import pytest
 from django.utils import timezone
 
-from apps.applications.models import Application
+from apps.applications.models import Application, ApplicationReviewHistory
+from apps.assignments.models import Admission
 from apps.common.enums import (
     ApplicationRound,
     ApplicationStatus,
+    AdmissionSource,
     SystemStateValue,
     UserRole,
+    UserStatus,
 )
 from apps.system.models import SystemState
 from apps.teachers.models import TeacherQuota
@@ -31,7 +34,7 @@ from apps.students.models import StudentProfile
 
 
 def _make_quota(academic_year, teacher_profile, max_quota):
-    """为导师配置本学年名额（未配置名额 = 拒绝录取，见 Task 02 有意变更）"""
+    """为导师配置本学年名额（未配置名额 = 拒绝录取，按当前业务约定）"""
     return TeacherQuota.objects.create(
         academic_year=academic_year,
         teacher=teacher_profile,
@@ -167,6 +170,34 @@ class TestApplicationCreateAPI:
         assert app is not None
         assert app.status == ApplicationStatus.PENDING.value
 
+    def test_student_cannot_submit_to_disabled_teacher(
+        self, student_client, academic_year, student_profile, teacher_profile
+    ):
+        """即使绕过隐藏后的导师目录，已停用导师也不能收到新申请。"""
+        _init_state(academic_year, SystemStateValue.FIRST_ROUND_OPEN.value)
+        teacher_user = teacher_profile.user
+        teacher_user.status = UserStatus.DISABLED.value
+        teacher_user.is_active = False
+        teacher_user.save(update_fields=["status", "is_active"])
+
+        response = student_client.post(
+            "/api/v1/applications/",
+            {
+                "academic_year": academic_year.id,
+                "teacher": teacher_profile.user_id,
+                "round": ApplicationRound.FIRST_ROUND.value,
+            },
+            format="json",
+        )
+
+        assert response.status_code != 201
+        assert not Application.objects.filter(
+            academic_year=academic_year,
+            student=student_profile,
+            teacher=teacher_profile,
+            round=ApplicationRound.FIRST_ROUND.value,
+        ).exists()
+
     def test_student_create_wrong_state_fails(
         self, student_client, academic_year, student_profile, teacher_profile
     ):
@@ -199,8 +230,8 @@ class TestApplicationCreateAPI:
             },
             format="json",
         )
-        # 导师不应成功创建学生申请（不为 201）
-        assert resp.status_code != 201
+        # 导师不能以学生身份提交申请。
+        assert resp.status_code == 403
 
     def test_create_unauthenticated(self, api_client, academic_year, teacher_profile):
         """未认证用户不能提交申请"""
@@ -299,11 +330,9 @@ class TestApplicationMyAPI:
         assert resp.data["data"] == []
 
     def test_teacher_cannot_use_my(self, teacher_client):
-        """导师访问 my 端点：返回其作为导师的申请（端点不限制角色，
-        但 list_my_applications 按 student_user_id 查询，导师无学生档案返回空）"""
+        """my 端点仅学生可调用，导师明确收到 403。"""
         resp = teacher_client.get("/api/v1/applications/my/")
-        assert resp.status_code == 200
-        assert resp.data["data"] == []
+        assert resp.status_code == 403
 
 
 @pytest.mark.django_db
@@ -364,10 +393,9 @@ class TestApplicationTeacherAPI:
     def test_student_teacher_endpoint_empty(
         self, student_client, academic_year, student_profile, teacher_profile
     ):
-        """学生访问 teacher 端点：按 teacher_user_id 查询，学生无导师档案返回空"""
+        """teacher 端点仅导师可调用，学生明确收到 403。"""
         resp = student_client.get("/api/v1/applications/teacher/")
-        assert resp.status_code == 200
-        assert resp.data["data"] == []
+        assert resp.status_code == 403
 
 
 @pytest.mark.django_db
@@ -488,9 +516,231 @@ class TestApplicationApproveAPI:
         )
         client = APIClient()
         refresh = RefreshToken.for_user(other)
+        refresh["auth_version"] = other.auth_token_version
         client.credentials(HTTP_AUTHORIZATION=f"Bearer {refresh.access_token}")
         resp = client.post(f"/api/v1/applications/{app.id}/approve/")
         assert resp.status_code == 403
+
+
+@pytest.mark.django_db
+class TestChangeReviewResultAPI:
+    """A teacher can revise only their first-round decision during review."""
+
+    def _approved_application(self, academic_year, student_profile, teacher_profile):
+        app = Application.objects.create(
+            academic_year=academic_year,
+            student=student_profile,
+            teacher=teacher_profile,
+            round=ApplicationRound.FIRST_ROUND.value,
+            status=ApplicationStatus.APPROVED.value,
+        )
+        Admission.objects.create(
+            academic_year=academic_year,
+            student=student_profile,
+            teacher=teacher_profile,
+            source=AdmissionSource.ADMIT_ROUND1.value,
+            application=app,
+        )
+        return app
+
+    def test_approved_to_rejected_and_back_records_history_and_quota(
+        self, teacher_client, teacher_user, academic_year, student_profile, teacher_profile
+    ):
+        _init_state(academic_year, SystemStateValue.TEACHER_REVIEW.value)
+        _make_quota(academic_year, teacher_profile, max_quota=1)
+        app = self._approved_application(academic_year, student_profile, teacher_profile)
+
+        response = teacher_client.post(
+            f"/api/v2/applications/{app.id}/change-review-result/",
+            {"status": ApplicationStatus.REJECTED},
+            format="json",
+        )
+        assert response.status_code == 200
+        assert response.data["data"]["status"] == ApplicationStatus.REJECTED.value
+        assert not Admission.objects.filter(application=app).exists()
+
+        response = teacher_client.post(
+            f"/api/v2/applications/{app.id}/change-review-result/",
+            {"status": ApplicationStatus.APPROVED},
+            format="json",
+        )
+        assert response.status_code == 200
+        assert response.data["data"]["status"] == ApplicationStatus.APPROVED.value
+        admission = Admission.objects.get(application=app)
+        assert admission.teacher_id == app.teacher_id
+        assert app.refresh_from_db() is None
+        assert app.teacher_id == teacher_profile.user_id  # the student's preference is unchanged
+        history = list(app.review_history.order_by("created_at", "id"))
+        assert [(item.from_status, item.to_status, item.operator_user_id) for item in history] == [
+            (ApplicationStatus.APPROVED.value, ApplicationStatus.REJECTED.value, teacher_user.id),
+            (ApplicationStatus.REJECTED.value, ApplicationStatus.APPROVED.value, teacher_user.id),
+        ]
+        assert all(item.created_at is not None for item in history)
+
+    def test_rejected_to_approved_fails_when_last_seat_is_taken(
+        self, teacher_client, academic_year, student_profile, teacher_profile
+    ):
+        _init_state(academic_year, SystemStateValue.TEACHER_REVIEW.value)
+        _make_quota(academic_year, teacher_profile, max_quota=1)
+        rejected = Application.objects.create(
+            academic_year=academic_year,
+            student=student_profile,
+            teacher=teacher_profile,
+            round=ApplicationRound.FIRST_ROUND.value,
+            status=ApplicationStatus.REJECTED.value,
+        )
+        other_user = User.objects.create_user(
+            username="otherstudent", password="TestPass123!", role=UserRole.STUDENT.value
+        )
+        other_student = StudentProfile.objects.create(
+            user=other_user,
+            student_number="20240002",
+            name="另一名学生",
+            major="计算机",
+            class_name="计科2402",
+        )
+        Admission.objects.create(
+            academic_year=academic_year,
+            student=other_student,
+            teacher=teacher_profile,
+            source=AdmissionSource.ADMIT_ROUND1.value,
+        )
+
+        response = teacher_client.post(
+            f"/api/v2/applications/{rejected.id}/change-review-result/",
+            {"status": ApplicationStatus.APPROVED},
+            format="json",
+        )
+        assert response.status_code == 400
+        rejected.refresh_from_db()
+        assert rejected.status == ApplicationStatus.REJECTED.value
+        assert not Admission.objects.filter(application=rejected).exists()
+        assert not rejected.review_history.exists()
+
+    def test_pending_status_and_repeated_same_result_are_safe(
+        self, teacher_client, academic_year, student_profile, teacher_profile
+    ):
+        _init_state(academic_year, SystemStateValue.TEACHER_REVIEW.value)
+        _make_quota(academic_year, teacher_profile, max_quota=1)
+        pending = _create_pending_app(
+            academic_year, student_profile, teacher_profile, ApplicationRound.FIRST_ROUND.value
+        )
+        response = teacher_client.post(
+            f"/api/v2/applications/{pending.id}/change-review-result/",
+            {"status": ApplicationStatus.APPROVED},
+            format="json",
+        )
+        assert response.status_code == 400
+        assert pending.status == ApplicationStatus.PENDING.value
+
+        second_user = User.objects.create_user(
+            username="idempotentstudent", password="TestPass123!", role=UserRole.STUDENT.value
+        )
+        second_student = StudentProfile.objects.create(
+            user=second_user,
+            student_number="20240003",
+            name="幂等测试学生",
+            major="计算机",
+            class_name="计科2403",
+        )
+        approved = self._approved_application(academic_year, second_student, teacher_profile)
+        response = teacher_client.post(
+            f"/api/v2/applications/{approved.id}/change-review-result/",
+            {"status": ApplicationStatus.APPROVED},
+            format="json",
+        )
+        assert response.status_code == 200
+        assert Admission.objects.filter(application=approved).count() == 1
+        assert not approved.review_history.exists()
+
+    def test_students_cannot_change_review_result(
+        self, student_client, academic_year, student_profile, teacher_profile
+    ):
+        _init_state(academic_year, SystemStateValue.TEACHER_REVIEW.value)
+        app = self._approved_application(academic_year, student_profile, teacher_profile)
+        response = student_client.post(
+            f"/api/v2/applications/{app.id}/change-review-result/",
+            {"status": ApplicationStatus.REJECTED},
+            format="json",
+        )
+        assert response.status_code == 403
+        app.refresh_from_db()
+        assert app.status == ApplicationStatus.APPROVED.value
+
+    def test_other_teacher_cannot_change_result(
+        self, api_client, academic_year, student_profile, teacher_profile
+    ):
+        from apps.teachers.models import TeacherProfile
+
+        _init_state(academic_year, SystemStateValue.TEACHER_REVIEW.value)
+        app = self._approved_application(academic_year, student_profile, teacher_profile)
+        other_user = User.objects.create_user(
+            username="otherteacher", password="TestPass123!", role=UserRole.TEACHER.value
+        )
+        TeacherProfile.objects.create(
+            user=other_user,
+            teacher_number="T0002",
+            name="另一名导师",
+            college="计算机学院",
+            research_area="软件工程",
+        )
+        api_client.force_authenticate(user=other_user)
+        response = api_client.post(
+            f"/api/v2/applications/{app.id}/change-review-result/",
+            {"status": ApplicationStatus.REJECTED},
+            format="json",
+        )
+        assert response.status_code == 403
+        app.refresh_from_db()
+        assert app.status == ApplicationStatus.APPROVED.value
+
+    def test_change_is_rejected_outside_teacher_review_phase(
+        self, teacher_client, academic_year, student_profile, teacher_profile
+    ):
+        _init_state(academic_year, SystemStateValue.FIRST_ROUND_OPEN.value)
+        _make_quota(academic_year, teacher_profile, max_quota=1)
+        app = Application.objects.create(
+            academic_year=academic_year,
+            student=student_profile,
+            teacher=teacher_profile,
+            round=ApplicationRound.FIRST_ROUND.value,
+            status=ApplicationStatus.REJECTED.value,
+        )
+
+        response = teacher_client.post(
+            f"/api/v2/applications/{app.id}/change-review-result/",
+            {"status": ApplicationStatus.APPROVED},
+            format="json",
+        )
+
+        assert response.status_code == 400
+        app.refresh_from_db()
+        assert app.status == ApplicationStatus.REJECTED.value
+        assert not app.review_history.exists()
+
+    def test_second_round_decision_cannot_be_changed(
+        self, teacher_client, academic_year, student_profile, teacher_profile
+    ):
+        _init_state(academic_year, SystemStateValue.TEACHER_REVIEW.value)
+        _make_quota(academic_year, teacher_profile, max_quota=1)
+        app = Application.objects.create(
+            academic_year=academic_year,
+            student=student_profile,
+            teacher=teacher_profile,
+            round=ApplicationRound.SECOND_ROUND.value,
+            status=ApplicationStatus.REJECTED.value,
+        )
+
+        response = teacher_client.post(
+            f"/api/v2/applications/{app.id}/change-review-result/",
+            {"status": ApplicationStatus.APPROVED},
+            format="json",
+        )
+
+        assert response.status_code == 400
+        app.refresh_from_db()
+        assert app.status == ApplicationStatus.REJECTED.value
+        assert not app.review_history.exists()
 
 
 @pytest.mark.django_db
@@ -576,7 +826,7 @@ class TestApplicationBatchApproveAPI:
         )
         student2 = StudentProfile.objects.create(
             user=user2, student_number="20240002", name="学生二",
-            major="CS", class_name="C2",
+            major=student_profile.major, class_name="C2",
         )
         app2 = _create_pending_app(
             academic_year, student2, teacher_profile,

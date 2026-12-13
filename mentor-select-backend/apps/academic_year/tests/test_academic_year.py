@@ -206,7 +206,7 @@ class TestAcademicYearPermission:
     def test_student_can_read_years_but_cannot_write(
         self, student_client, academic_year
     ):
-        """学年读契约（Task 02 有意收紧写、开放读）：
+        """学年读契约：
 
         已认证用户可读学年目录（选导师 / 选课需要知道当前学年），
         写操作（create/update/destroy/activate/close）仍为管理员专属。

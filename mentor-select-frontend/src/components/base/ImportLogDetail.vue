@@ -24,6 +24,7 @@ const filterOptions: { label: string; value: FilterValue }[] = [
   { label: '全部', value: 'ALL' },
   { label: '成功', value: ImportRowStatus.SUCCESS },
   { label: '失败', value: ImportRowStatus.FAILED },
+  { label: '部分成功', value: ImportRowStatus.PARTIAL },
 ]
 
 /* 美化 JSON 行数据展示 */

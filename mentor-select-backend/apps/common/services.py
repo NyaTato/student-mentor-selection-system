@@ -87,7 +87,7 @@ class BaseService:
     @track_time()
     @transaction.atomic
     def delete(self, pk: int):
-        """删除（默认软删除）"""
+        """物理删除；数据库保护的关联业务历史会阻止删除。"""
         instance = self.repository.get_by_id(pk)
-        self.repository.soft_delete(instance)
+        self.repository.hard_delete(instance)
         return instance

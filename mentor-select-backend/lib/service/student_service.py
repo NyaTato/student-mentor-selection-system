@@ -108,9 +108,9 @@ class StudentService:
         Returns:
             {"user_id": <canonical user_id>, "student_id": <同一 canonical user_id>}
         """
-        if UserDB.get_by_username(username) is not None:
+        if UserDB.username_exists_including_deleted(username):
             raise ValueError(f"用户名 {username} 已存在")
-        if StudentDB.get_by_student_number(student_number) is not None:
+        if StudentProfile.all_objects.filter(student_number=student_number).exists():
             raise ValueError(f"学号 {student_number} 已存在")
         if phone and StudentDB.get_by_phone(phone) is not None:
             raise ValueError("该手机号已被其他学生使用")
@@ -163,11 +163,7 @@ class StudentService:
     @staticmethod
     @transaction.atomic
     def delete_student(student_id: int) -> int:
-        """软删除学生（档案 + 账号），保留历史外键关系
-
-        不物理删除：历史申请/录取记录通过 canonical FK 关联到该档案与账号，
-        硬删除会破坏历史可追溯性。
-        """
+        """物理删除学生（档案 + 账号）；业务历史引用会阻止删除。"""
         student = StudentDB.get_by_id(student_id)
         if student is None:
             return 0

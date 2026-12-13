@@ -53,11 +53,13 @@ export const importTaskStatusFromBackend: Record<number, ImportTaskStatus> = {
   2: ImportTaskStatus.COMPLETED,
   3: ImportTaskStatus.PARTIALLY_COMPLETED,
   4: ImportTaskStatus.FAILED,
+  5: ImportTaskStatus.CANCELLED,
 }
 
 export const importRowStatusFromBackend: Record<number, ImportRowStatus> = {
   1: ImportRowStatus.SUCCESS,
   2: ImportRowStatus.FAILED,
+  3: ImportRowStatus.PARTIAL,
 }
 
 /* 后端 AutoAssignmentStatus: 0=RUNNING, 1=SUCCESS, 2=PARTIAL, 3=FAILED, 4=REVOKED

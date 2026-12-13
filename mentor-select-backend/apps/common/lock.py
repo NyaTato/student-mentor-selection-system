@@ -97,7 +97,7 @@ class DistributedLock:
             result = client.set(self.key, self.token, nx=True, ex=self.ttl)
             if result:
                 self._acquired = True
-                logger.debug("Lock acquired: key=%s, token=%s", self.key, self.token)
+                logger.debug("Lock acquired: key=%s", self.key)
                 return True
 
             if not blocking:
@@ -126,7 +126,7 @@ class DistributedLock:
         self._acquired = False
 
         if result:
-            logger.debug("Lock released: key=%s, token=%s", self.key, self.token)
+            logger.debug("Lock released: key=%s", self.key)
             return True
         else:
             logger.warning(

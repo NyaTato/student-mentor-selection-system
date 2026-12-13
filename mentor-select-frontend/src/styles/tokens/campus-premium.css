@@ -1,0 +1,131 @@
+/* Mentor Atlas design tokens: editorial precision, restrained depth, role-aware accents. */
+:root {
+  color-scheme: light;
+
+  /* Brand and semantic color */
+  --color-primary: #1768b3;
+  --color-primary-strong: #124f8d;
+  --color-primary-hover: #124f8d;
+  --color-primary-focus: #1768b3;
+  --color-primary-soft: rgb(23 104 179 / 8%);
+  --color-primary-soft-hover: rgb(23 104 179 / 13%);
+  --color-primary-border: rgb(23 104 179 / 22%);
+  --color-canvas: #f5f7fa;
+  --color-surface-1: #fff;
+  --color-surface-2: #f8f9fb;
+  --color-surface-3: #eef1f5;
+  --color-surface-4: #e5eaf0;
+  --color-card: #fff;
+  --color-sidebar: #f8fafc;
+  --color-topbar: #fbfcfe;
+  --color-hairline: #e3e9f0;
+  --color-hairline-strong: #cad5e2;
+  --color-hairline-tertiary: #edf0f4;
+  --color-ink: #172b43;
+  --color-ink-muted: #607287;
+  --color-ink-subtle: #8291a2;
+  --color-ink-tertiary: #a3adba;
+  --color-semantic-success: #16856f;
+  --color-semantic-warning: #a76025;
+  --color-semantic-error: #e5484d;
+  --color-semantic-error-hover: #d83a42;
+  --color-semantic-error-active: #c92f38;
+  --color-semantic-overlay: rgb(15 25 42 / 48%);
+  --color-success-bg: #eaf6f2;
+  --color-success-border: #b9e1d5;
+  --color-warning-bg: #fbf1e8;
+  --color-warning-border: #efd1b6;
+  --color-error-bg: #fff0ef;
+  --color-error-border: #f3c1bf;
+  --color-brand-mint: #2aa58d;
+  --color-brand-apricot: #d78954;
+
+  /* Workspace role identities */
+  --role-accent: var(--color-primary);
+  --role-accent-strong: var(--color-primary-strong);
+  --role-accent-soft: var(--color-primary-soft);
+  --role-accent-line: var(--color-primary-border);
+
+  /* Typography */
+  --font-display: Inter, 'SF Pro Display', -apple-system, BlinkMacSystemFont, 'Segoe UI', 'Microsoft YaHei UI', 'PingFang SC', sans-serif;
+  --font-text: Inter, 'SF Pro Text', -apple-system, BlinkMacSystemFont, 'Segoe UI', 'Microsoft YaHei UI', 'PingFang SC', sans-serif;
+  --font-mono: 'SFMono-Regular', Consolas, 'Liberation Mono', monospace;
+  --text-display-md: 36px;
+  --text-display-md-weight: 680;
+  --text-display-md-line: 1.08;
+  --text-display-md-spacing: -.055em;
+  --text-headline: 28px;
+  --text-headline-weight: 660;
+  --text-subhead: 17px;
+  --text-card-title: 16px;
+  --text-card-title-weight: 620;
+  --text-card-title-line: 1.35;
+  --text-body: 15px;
+  --text-body-weight: 400;
+  --text-body-line: 1.55;
+  --text-body-spacing: -.01em;
+  --text-body-sm: 14px;
+  --text-body-sm-line: 1.5;
+  --text-caption: 12px;
+  --text-caption-line: 1.45;
+  --text-eyebrow: 10px;
+  --text-eyebrow-weight: 720;
+  --text-eyebrow-spacing: .14em;
+  --text-button: 14px;
+  --text-button-weight: 620;
+  --text-button-line: 1.2;
+
+  /* 4px spacing scale and compact shape */
+  --spacing-xxs: 4px;
+  --spacing-xs: 8px;
+  --spacing-sm: 12px;
+  --spacing-md: 16px;
+  --spacing-lg: 24px;
+  --spacing-xl: 32px;
+  --spacing-xxl: 40px;
+  --rounded-xs: 6px;
+  --rounded-sm: 8px;
+  --rounded-md: 10px;
+  --rounded-lg: 16px;
+  --rounded-xl: 22px;
+  --rounded-pill: 999px;
+  --rounded-full: 50%;
+
+  /* Quiet elevation; glass reserved for transient overlays. */
+  --shadow-sm: 0 1px 2px rgb(20 32 51 / 4%), 0 5px 18px rgb(20 32 51 / 4%);
+  --shadow-card: 0 1px 2px rgb(20 32 51 / 3%), 0 8px 24px rgb(20 32 51 / 5%);
+  --shadow-lg: 0 22px 70px rgb(13 22 38 / 20%), 0 4px 14px rgb(13 22 38 / 9%);
+  --glass-bg: rgb(250 251 253 / 92%);
+  --glass-bg-strong: rgb(255 255 255 / 96%);
+  --glass-stroke: rgb(255 255 255 / 84%);
+  --glass-blur: 14px;
+  --glass-saturation: 125%;
+
+  /* Motion and stacking */
+  --motion-fast: 110ms;
+  --motion-medium: 155ms;
+  --motion-spatial: 210ms;
+  --motion-dialog-close: 145ms;
+  --motion-drawer: 225ms;
+  --motion-number: 320ms;
+  --ease-standard: cubic-bezier(.2, .72, .2, 1);
+  --ease-spring: cubic-bezier(.2, .82, .24, 1.015);
+  --layer-header: 20;
+  --layer-navigation: 30;
+  --layer-backdrop: 40;
+  --layer-drawer: 50;
+  --layer-dialog: 60;
+  --layer-toast: 70;
+
+  /* Element Plus adapter */
+  --el-color-primary: var(--color-primary);
+  --el-color-primary-light-3: #5b91c5;
+  --el-color-primary-light-5: #8db2d4;
+  --el-color-primary-light-7: #bbd0e4;
+  --el-color-primary-light-8: #d4e1ee;
+  --el-color-primary-light-9: #edf4fa;
+  --el-color-primary-dark-2: var(--color-primary-strong);
+  --el-border-radius-base: var(--rounded-md);
+  --el-border-radius-small: var(--rounded-sm);
+  --el-font-family: var(--font-text);
+}

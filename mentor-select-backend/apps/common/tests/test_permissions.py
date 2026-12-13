@@ -226,6 +226,13 @@ class TestIsAdminOrReadOnly:
         request = _make_request(factory, method="get", user=teacher_user)
         assert IsAdminOrReadOnly().has_permission(request, _DummyView()) is True
 
+    def test_unknown_role_cannot_read(self, factory, db):
+        unknown = User.objects.create_user(
+            username="unknown_role_read", password="ValidPass123", role=99, status=1
+        )
+        request = _make_request(factory, method="get", user=unknown)
+        assert IsAdminOrReadOnly().has_permission(request, _DummyView()) is False
+
     def test_teacher_cannot_write(self, factory, teacher_user):
         request = _make_request(factory, method="post", user=teacher_user)
         assert IsAdminOrReadOnly().has_permission(request, _DummyView()) is False

@@ -129,7 +129,8 @@ const filterOptions: { label: string; value: LogFilter }[] = [
 
 <style scoped>
 .page-container {
-  max-width: 1200px;
+  width: 100%;
+  max-width: none;
 }
 
 .page-title {
@@ -171,12 +172,16 @@ const filterOptions: { label: string; value: LogFilter }[] = [
 .log-table {
   display: flex;
   flex-direction: column;
+  max-width: 100%;
+  overflow-x: auto;
+  overscroll-behavior-x: contain;
 }
 
 .log-table-header,
 .log-table-row {
   display: grid;
-  grid-template-columns: 0.9fr 0.9fr 1.8fr 1fr 1fr 1.4fr;
+  grid-template-columns: 105px 95px minmax(220px, 1.7fr) 125px 110px 158px;
+  min-width: 813px;
   gap: var(--spacing-sm);
   align-items: center;
 }
@@ -229,11 +234,13 @@ const filterOptions: { label: string; value: LogFilter }[] = [
 .col-time {
   font-size: var(--text-caption);
   color: var(--color-ink-subtle);
+  white-space: nowrap;
 }
 
 @media (max-width: 900px) {
   .stats-grid { grid-template-columns: repeat(2, 1fr); }
   .toolbar { flex-direction: column; align-items: stretch; }
   .search-input { max-width: none; }
+  .log-table { width:100%; }
 }
 </style>

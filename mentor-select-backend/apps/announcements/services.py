@@ -13,6 +13,7 @@ from django.utils import timezone
 
 from apps.announcements.models import Announcement
 from apps.announcements.repositories import AnnouncementRepository
+from apps.common.cache_service import AnnouncementCache
 from apps.common.exceptions import BusinessException
 from apps.common.logger import get_logger
 from apps.common.services import BaseService
@@ -25,6 +26,13 @@ class AnnouncementService(BaseService):
     """公告业务服务"""
 
     repository = AnnouncementRepository()
+
+    @staticmethod
+    def _invalidate_published_cache_after_commit(academic_year_id: int) -> None:
+        """Invalidate only after the announcement mutation is durable."""
+        transaction.on_commit(
+            lambda year_id=academic_year_id: AnnouncementCache.invalidate(year_id)
+        )
 
     # ===== 查询 =====
 
@@ -59,6 +67,7 @@ class AnnouncementService(BaseService):
             validated_data["published_at"] = timezone.now()
 
         instance = self.repository.create(**validated_data)
+        self._invalidate_published_cache_after_commit(instance.academic_year_id)
         logger.info(
             "Announcement created: id=%s, title=%s, by=%s",
             instance.id, instance.title,
@@ -73,7 +82,9 @@ class AnnouncementService(BaseService):
     def update(self, pk: int, validated_data: dict) -> Announcement:
         """更新公告"""
         instance = self.repository.get_by_id(pk)
+        academic_year_id = instance.academic_year_id
         instance = self.repository.update(instance, validated_data)
+        self._invalidate_published_cache_after_commit(academic_year_id)
         MetricsService.record_announcement("update")
         return instance
 
@@ -81,10 +92,12 @@ class AnnouncementService(BaseService):
 
     @transaction.atomic
     def delete(self, pk: int) -> Announcement:
-        """软删除公告"""
+        """物理删除公告，并在提交后清除该学年的公告缓存。"""
         instance = self.repository.get_by_id(pk)
-        self.repository.soft_delete(instance)
-        logger.info("Announcement soft deleted: id=%s", pk)
+        academic_year_id = instance.academic_year_id
+        self.repository.hard_delete(instance)
+        self._invalidate_published_cache_after_commit(academic_year_id)
+        logger.info("Announcement deleted: id=%s", pk)
         MetricsService.record_announcement("delete")
         return instance
 
@@ -107,6 +120,7 @@ class AnnouncementService(BaseService):
         instance.save(update_fields=[
             "is_published", "published_at", "version", "updated_at",
         ])
+        self._invalidate_published_cache_after_commit(instance.academic_year_id)
 
         logger.info("Announcement published: id=%s", instance.id)
         MetricsService.record_announcement("publish")
@@ -126,6 +140,7 @@ class AnnouncementService(BaseService):
         instance.is_published = False
         instance.version = (instance.version or 0) + 1
         instance.save(update_fields=["is_published", "version", "updated_at"])
+        self._invalidate_published_cache_after_commit(instance.academic_year_id)
 
         logger.info("Announcement unpublished: id=%s", instance.id)
         MetricsService.record_announcement("unpublish")

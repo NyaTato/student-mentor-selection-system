@@ -14,7 +14,7 @@ from typing import Optional
 from django.db import transaction
 
 from apps.common.enums import UserRole, UserStatus
-from apps.teachers.models import TeacherProfile
+from apps.teachers.models import TeacherProfile, TeacherQuota
 from lib.db_manager.teacher_db import TeacherDB
 from lib.db_manager.user_db import UserDB
 
@@ -38,15 +38,19 @@ class TeacherService:
         return TeacherDB.get_by_teacher_number(teacher_number)
 
     @staticmethod
-    def list_teachers(page: int = 1, page_size: int = 20) -> dict:
+    def list_teachers(
+        page: int = 1, page_size: int = 20, active_only: bool = False,
+    ) -> dict:
         """查询导师列表（分页，导师目录对已认证用户公开）"""
         if page < 1:
             page = 1
         if page_size < 1 or page_size > 100:
             page_size = 20
         offset = (page - 1) * page_size
-        teachers = TeacherDB.list_all(limit=page_size, offset=offset)
-        total = TeacherDB.count_all()
+        teachers = TeacherDB.list_all(
+            limit=page_size, offset=offset, active_only=active_only,
+        )
+        total = TeacherDB.count_all(active_only=active_only)
         return {
             "list": teachers,
             "total": total,
@@ -68,15 +72,18 @@ class TeacherService:
         graduation_direction: Optional[str] = None,
         thesis_topic: Optional[str] = None,
         student_requirement: Optional[str] = None,
+        responsible_majors: Optional[list[str]] = None,
+        academic_year: Optional[int] = None,
+        max_quota: Optional[int] = None,
     ) -> dict:
         """创建导师（同时创建 canonical User 与 TeacherProfile）
 
         Returns:
             {"user_id": <canonical user_id>, "teacher_id": <同一 canonical user_id>}
         """
-        if UserDB.get_by_username(username) is not None:
+        if UserDB.username_exists_including_deleted(username):
             raise ValueError(f"用户名 {username} 已存在")
-        if TeacherDB.get_by_teacher_number(teacher_number) is not None:
+        if TeacherProfile.all_objects.filter(teacher_number=teacher_number).exists():
             raise ValueError(f"工号 {teacher_number} 已存在")
         if len(password) < 8:
             raise ValueError("密码长度至少8位")
@@ -96,27 +103,46 @@ class TeacherService:
             thesis_topic=thesis_topic,
             student_requirement=student_requirement,
         )
+        if responsible_majors is not None:
+            from apps.teachers.services import TeacherProfileService
+            profile = TeacherProfile.objects.get(user_id=user_id)
+            TeacherProfileService.sync_majors(profile, responsible_majors, source="admin")
+        if academic_year is not None and max_quota is not None:
+            TeacherQuota.objects.create(
+                academic_year_id=academic_year,
+                teacher_id=user_id,
+                max_quota=max_quota,
+            )
         return {"user_id": user_id, "teacher_id": user_id}
 
     @staticmethod
     def update_teacher(teacher_id: int, **fields) -> int:
         """更新导师档案（工号/主键不允许修改），返回受影响行数"""
+        responsible_majors = fields.pop("responsible_majors", None)
         fields.pop("id", None)
         fields.pop("pk", None)
         fields.pop("user_id", None)
         fields.pop("user", None)
         fields.pop("teacher_number", None)  # 工号不允许修改
-        if not fields:
-            return 0
-        return TeacherDB.update(teacher_id, **fields)
+        affected = TeacherDB.update(teacher_id, **fields) if fields else 0
+        if responsible_majors is not None:
+            from apps.teachers.models import TeacherProfile
+            from apps.teachers.services import TeacherProfileService
+            profile = TeacherProfile.objects.get(user_id=teacher_id)
+            TeacherProfileService.sync_majors(profile, responsible_majors, source="teacher_or_admin")
+            affected = max(affected, 1)
+        return affected
 
     @staticmethod
     @transaction.atomic
     def delete_teacher(teacher_id: int) -> int:
-        """软删除导师（档案 + 账号），保留历史外键关系"""
+        """物理删除导师（档案 + 账号）；业务引用会触发事务回滚并阻止删除。"""
         teacher = TeacherDB.get_by_id(teacher_id)
         if teacher is None:
             return 0
+        # Quota rows are teacher-owned configuration. Remove them atomically;
+        # historical applications/admissions still protect the teacher row.
+        TeacherQuota.all_objects.filter(teacher_id=teacher_id).delete()
         affected = TeacherDB.delete(teacher_id)
         UserDB.delete(teacher.user_id)
         return affected

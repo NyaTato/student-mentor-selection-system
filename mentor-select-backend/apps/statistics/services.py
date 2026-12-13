@@ -10,17 +10,24 @@
 """
 from __future__ import annotations
 
+from django.db.models import Count, Q
+from django.db.models.functions import Trim
+
 from apps.applications.repositories import ApplicationRepository
 from apps.assignments.repositories import AdmissionRepository
 from apps.common.enums import (
     AdmissionSource,
     ApplicationRound,
     ApplicationStatus,
+    UserRole,
+    UserStatus,
 )
 from apps.common.logger import get_logger
+from apps.students.models import StudentProfile
 from apps.students.repositories import StudentProfileRepository
 from apps.system.repositories import SystemStateRepository
 from apps.teachers.repositories import TeacherProfileRepository, TeacherQuotaRepository
+from apps.users.models import User
 
 logger = get_logger("statistics.services")
 
@@ -248,4 +255,93 @@ class StatisticsService:
             "total_admitted": total_admitted,
             "total_remaining": total_quota - total_admitted,
             "teachers": teachers,
+        }
+
+    def get_student_class_summary(self) -> dict:
+        """Return a globally scoped student account/profile reconciliation.
+
+        Student profiles are not academic-year-owned in the schema, so this
+        report intentionally covers the current non-deleted roster, not a
+        selected academic year. Disabled accounts remain part of the account
+        total; valid-profile counts are reported separately.
+        """
+        account_summary = User.all_objects.filter(
+            role=UserRole.STUDENT.value
+        ).aggregate(
+            total=Count("id", filter=Q(deleted_at__isnull=True)),
+            active=Count(
+                "id",
+                filter=Q(
+                    deleted_at__isnull=True,
+                    status=UserStatus.ACTIVE.value,
+                    is_active=True,
+                ),
+            ),
+            deleted=Count("id", filter=Q(deleted_at__isnull=False)),
+            profiled=Count(
+                "student_profile__user_id",
+                filter=Q(
+                    deleted_at__isnull=True,
+                    student_profile__deleted_at__isnull=True,
+                ),
+                distinct=True,
+            ),
+        )
+
+        profiles = StudentProfile.objects.select_related("user").filter(
+            user__role=UserRole.STUDENT.value,
+            user__deleted_at__isnull=True,
+        )
+        invalid_role_profiles = StudentProfile.objects.filter(
+            user__deleted_at__isnull=True
+        ).exclude(
+            user__role=UserRole.STUDENT.value
+        ).count()
+        deleted_profile_count = StudentProfile.all_objects.filter(
+            deleted_at__isnull=False
+        ).count()
+        duplicate_student_number_groups = (
+            StudentProfile.all_objects.values("student_number")
+            .annotate(row_count=Count("user_id"))
+            .filter(row_count__gt=1)
+            .count()
+        )
+        class_rows = list(
+            profiles.annotate(_normalized_class=Trim("class_name"))
+            .exclude(Q(_normalized_class__isnull=True) | Q(_normalized_class=""))
+            .values("_normalized_class")
+            .annotate(student_count=Count("user_id", distinct=True))
+            .order_by("_normalized_class")
+        )
+        class_rows = [
+            {"class_name": row["_normalized_class"], "student_count": row["student_count"]}
+            for row in class_rows
+        ]
+        total_accounts = account_summary["total"]
+        active_accounts = account_summary["active"]
+        profiled_accounts = account_summary["profiled"]
+        classed_count = sum(row["student_count"] for row in class_rows)
+        no_class_count = profiled_accounts - classed_count
+        return {
+            "scope": "全局未删除学生账号；学生档案不按学年归属",
+            "total_student_accounts": total_accounts,
+            "active_student_accounts": active_accounts,
+            "profiled_student_accounts": profiled_accounts,
+            "students_with_class": classed_count,
+            "students_without_class": no_class_count,
+            "student_accounts_without_profile": total_accounts - profiled_accounts,
+            "invalid_role_profile_count": invalid_role_profiles,
+            "deleted_student_accounts": account_summary["deleted"],
+            "deleted_student_profiles": deleted_profile_count,
+            "duplicate_student_number_groups": duplicate_student_number_groups,
+            "class_total_matches_profiled_accounts": (
+                classed_count + no_class_count == profiled_accounts
+            ),
+            "class_total_matches_account_total": (
+                classed_count + no_class_count == total_accounts
+            ),
+            "difference_from_account_total": (
+                classed_count + no_class_count - total_accounts
+            ),
+            "classes": class_rows,
         }

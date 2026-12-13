@@ -1,12 +1,18 @@
 <script setup lang="ts">
 import { Close } from '@element-plus/icons-vue'
 
-defineProps<{
+withDefaults(defineProps<{
   visible: boolean
   title?: string
   width?: number | string
   variant?: 'default' | 'warning' | 'danger'
-}>()
+  closeOnOverlay?: boolean
+}>(), {
+  title: '',
+  width: 480,
+  variant: 'default',
+  closeOnOverlay: true,
+})
 
 const emit = defineEmits<{
   (e: 'update:visible', value: boolean): void
@@ -19,7 +25,7 @@ function close() {
 
 <template>
   <Teleport to="body">
-    <div v-if="visible" class="dialog-overlay" @click="close">
+    <div v-if="visible" class="dialog-overlay" @click="closeOnOverlay && close()">
       <div
         class="dialog-content"
         :style="{ '--dialog-width': width ? (typeof width === 'number' ? `${width}px` : width) : undefined } as Record<string, string>"

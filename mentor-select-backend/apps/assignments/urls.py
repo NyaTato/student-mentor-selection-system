@@ -4,6 +4,7 @@ from rest_framework.routers import DefaultRouter
 
 from .views import (
     AdmissionViewSet,
+    AssignmentResultsExportView,
     AutoAssignmentLogViewSet,
     AutoAssignmentView as AutoAssignmentPreviewView,
     AutoAssignmentRevokeView,
@@ -39,6 +40,11 @@ urlpatterns = [
         "auto-assign/revoke/",
         AutoAssignmentRevokeView.as_view(),
         name="auto-assign-revoke",
+    ),
+    path(
+        "admissions/export/",
+        AssignmentResultsExportView.as_view(),
+        name="admission-results-export",
     ),
     # 任务和日志的 RESTful 路由
     path("", include(router.urls)),

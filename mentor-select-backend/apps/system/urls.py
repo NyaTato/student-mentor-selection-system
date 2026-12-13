@@ -4,6 +4,7 @@
 from django.urls import include, path
 from rest_framework.routers import DefaultRouter
 
+from .monitoring import SystemMonitoringView
 from .views import (
     StateHistoryViewSet,
     SystemStateScheduleViewSet,
@@ -18,5 +19,6 @@ router.register(
 router.register(r"histories", StateHistoryViewSet, basename="state-history")
 
 urlpatterns = [
+    path("monitoring/", SystemMonitoringView.as_view(), name="system-monitoring"),
     path("", include(router.urls)),
 ]

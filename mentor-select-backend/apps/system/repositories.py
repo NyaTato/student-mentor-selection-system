@@ -24,6 +24,16 @@ class SystemStateRepository(BaseRepository):
         """按学年查询系统状态"""
         return self.get_queryset().filter(academic_year_id=academic_year_id).first()
 
+    def get_by_academic_year_for_update(
+        self, academic_year_id: int
+    ) -> SystemState | None:
+        """Lock a year's state row while changing it or validating a write."""
+        return (
+            self.model.objects.select_for_update()
+            .filter(academic_year_id=academic_year_id)
+            .first()
+        )
+
 
 class SystemStateScheduleRepository(BaseRepository):
     """自动状态切换配置 Repository"""

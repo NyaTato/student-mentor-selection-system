@@ -14,6 +14,7 @@ const isEditing = ref(false)
 /* 编辑表单 */
 const form = reactive({
   researchArea: '',
+  responsibleMajors: '',
   profile: '',
   projectDirection: '',
   researchTopics: '',
@@ -22,11 +23,14 @@ const form = reactive({
 
 /* 进入编辑模式 */
 function startEdit() {
-  form.researchArea = teacher.value.researchArea
-  form.profile = teacher.value.profile
-  form.projectDirection = teacher.value.projectDirection
-  form.researchTopics = teacher.value.researchTopics
-  form.requirements = teacher.value.requirements
+  const currentTeacher = teacher.value
+  if (!currentTeacher) return
+  form.researchArea = currentTeacher.researchArea
+  form.responsibleMajors = (currentTeacher.responsibleMajors ?? []).join('，')
+  form.profile = currentTeacher.profile
+  form.projectDirection = currentTeacher.projectDirection
+  form.researchTopics = currentTeacher.researchTopics
+  form.requirements = currentTeacher.requirements
   isEditing.value = true
 }
 
@@ -43,6 +47,7 @@ function saveEdit() {
   }
   teacherStore.updateProfile({
     researchArea: form.researchArea,
+    responsibleMajors: form.responsibleMajors.split(/[,，;；、]+/).map(item => item.trim()).filter(Boolean),
     profile: form.profile,
     projectDirection: form.projectDirection,
     researchTopics: form.researchTopics,
@@ -52,14 +57,17 @@ function saveEdit() {
 }
 
 /* 只读字段 */
-const readonlyFields = computed(() => ({
-  name: teacher.value.name,
-  username: teacher.value.username,
-  department: teacher.value.department,
-  title: teacher.value.title,
-  maxQuota: teacher.value.maxQuota,
-  currentAdmitted: teacher.value.currentAdmitted,
-}))
+const readonlyFields = computed(() => {
+  const currentTeacher = teacher.value
+  return {
+    name: currentTeacher?.name ?? '—',
+    username: currentTeacher?.username ?? '—',
+    department: currentTeacher?.department ?? '—',
+    title: currentTeacher?.title ?? '—',
+    maxQuota: currentTeacher?.maxQuota ?? '—',
+    currentAdmitted: currentTeacher?.currentAdmitted ?? '—',
+  }
+})
 </script>
 
 <template>
@@ -67,6 +75,7 @@ const readonlyFields = computed(() => ({
     <h1 class="page-title">个人信息</h1>
     <p class="page-description">查看和修改导师个人信息</p>
 
+    <template v-if="teacher">
     <!-- 只读信息 -->
     <section class="section">
       <h2 class="section-title">基础信息（只读）</h2>
@@ -121,7 +130,11 @@ const readonlyFields = computed(() => ({
             <p class="field-value">{{ teacher.researchArea }}</p>
           </div>
           <div class="field-group">
-            <label class="field-label">个人简介</label>
+            <label class="field-label">负责专业</label>
+            <p class="field-value">{{ (teacher.responsibleMajors ?? []).join('、') || '未设置' }}</p>
+          </div>
+          <div class="field-group">
+            <label class="field-label">联系方式</label>
             <p class="field-value field-value-text">{{ teacher.profile }}</p>
           </div>
           <div class="field-group">
@@ -148,12 +161,16 @@ const readonlyFields = computed(() => ({
             />
           </div>
           <div class="form-group">
-            <label class="form-label">个人简介</label>
+            <label class="form-label">负责专业</label>
+            <el-input v-model="form.responsibleMajors" placeholder="多个专业用逗号、顿号或分号分隔" />
+          </div>
+          <div class="form-group">
+            <label class="form-label">联系方式</label>
             <el-input
               v-model="form.profile"
               type="textarea"
               :rows="4"
-              placeholder="请输入个人简介"
+              placeholder="请输入联系方式"
             />
           </div>
           <div class="form-group">
@@ -186,6 +203,8 @@ const readonlyFields = computed(() => ({
         </div>
       </AppCard>
     </section>
+    </template>
+    <p v-else role="status" class="page-description">正在加载导师信息…</p>
   </div>
 </template>
 

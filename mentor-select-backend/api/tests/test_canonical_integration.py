@@ -30,6 +30,12 @@ from apps.users.models import User
 from apps.users.services import AuthService
 
 
+def _access_for(user: User) -> str:
+    refresh = RefreshToken.for_user(user)
+    refresh["auth_version"] = user.auth_token_version
+    return str(refresh.access_token)
+
+
 def _jwt_client(access_token: str) -> APIClient:
     """用给定 access token 构造 API 客户端"""
     client = APIClient()
@@ -151,12 +157,12 @@ def test_student_phone_field_level_permissions(
     assert admin_view.json()["data"]["phone"] == "13700000000"
 
     # 本人可见
-    self_client = _jwt_client(str(RefreshToken.for_user(api_student_user).access_token))
+    self_client = _jwt_client(_access_for(api_student_user))
     self_view = self_client.get(f"/api/v2/students/{student_id}")
     assert self_view.json()["data"]["phone"] == "13700000000"
 
     # 无申请/录取关系的导师：整条记录不可见（404）
-    teacher_client = _jwt_client(str(RefreshToken.for_user(api_teacher_user).access_token))
+    teacher_client = _jwt_client(_access_for(api_teacher_user))
     teacher_view = teacher_client.get(f"/api/v2/students/{student_id}")
     assert teacher_view.status_code == 404
 
@@ -193,7 +199,7 @@ def test_student_phone_field_level_permissions(
         name="无关导师",
         college="外国语学院",
     )
-    other_client = _jwt_client(str(RefreshToken.for_user(other_teacher).access_token))
+    other_client = _jwt_client(_access_for(other_teacher))
     other_view = other_client.get(f"/api/v2/students/{student_id}")
     assert other_view.status_code == 404
 
@@ -213,7 +219,7 @@ def test_student_phone_field_level_permissions(
 @pytest.mark.django_db
 def test_admin_profile_endpoints_require_admin(api_client, api_teacher_user, api_admin_user, api_admin_profile):
     """管理员档案查询仅管理员可访问"""
-    teacher_client = _jwt_client(str(RefreshToken.for_user(api_teacher_user).access_token))
+    teacher_client = _jwt_client(_access_for(api_teacher_user))
 
     assert teacher_client.get("/api/v2/admins/list?page=1&page_size=10").status_code == 403
     assert teacher_client.get(f"/api/v2/admins/{api_admin_user.pk}").status_code == 403

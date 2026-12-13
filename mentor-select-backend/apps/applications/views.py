@@ -14,12 +14,14 @@ from rest_framework.decorators import action
 
 from apps.applications.serializers import (
     ApplicationBatchActionSerializer,
+    ApplicationCancelRequestSerializer,
     ApplicationCreateSerializer,
     ApplicationSerializer,
+    ReviewResultUpdateSerializer,
 )
 from apps.applications.services import ApplicationService
 from apps.common.enums import UserRole
-from apps.common.permissions import IsAuthenticated
+from apps.common.permissions import IsAdminOrTeacher, IsAuthenticated, IsStudent, IsTeacher
 from apps.common.query_params import (
     ApplicationListQuerySerializer,
     parse_query,
@@ -47,6 +49,23 @@ class ApplicationViewSet(BaseApiResponseViewSet):
     # 申请不可删除
     http_method_names = ["get", "post", "head", "options"]
 
+    def get_permissions(self):
+        if self.action in ("create", "my_applications", "cancel"):
+            return [IsAuthenticated(), IsStudent()]
+        if self.action == "teacher_applications":
+            return [IsAuthenticated(), IsTeacher()]
+        if self.action in (
+            "approve",
+            "reject",
+            "batch_approve",
+            "batch_reject",
+            "revoke_approval",
+        ):
+            return [IsAuthenticated(), IsAdminOrTeacher()]
+        if self.action == "change_review_result":
+            return [IsAuthenticated(), IsTeacher()]
+        return [IsAuthenticated()]
+
     def get_queryset(self):
         """根据角色过滤（学生只看自己 / 导师只看自己收到的 / 管理员全部）"""
         user = self.request.user
@@ -59,6 +78,16 @@ class ApplicationViewSet(BaseApiResponseViewSet):
         # 导师只能看自己收到的申请
         elif user.role == UserRole.TEACHER.value:
             queryset = queryset.filter(teacher_id=user.id)
+            # Team member projections stay visible to their students, but a
+            # teacher must review the team through the aggregate endpoint.
+            from apps.teams.models import TeamApplicationMember
+
+            queryset = queryset.exclude(
+                pk__in=TeamApplicationMember.objects.values("individual_application_id")
+            )
+        elif user.role != UserRole.ADMIN.value:
+            # 未知/无效角色必须 fail closed，避免默认落入管理员全量范围。
+            return queryset.none()
         # 管理员看所有
 
         # 通用过滤
@@ -158,6 +187,27 @@ class ApplicationViewSet(BaseApiResponseViewSet):
 
     @extend_schema(
         tags=["申请管理"],
+        summary="导师修改第一轮审核结果",
+        request=ReviewResultUpdateSerializer,
+        responses={200: ApplicationSerializer},
+    )
+    @action(detail=True, methods=["post"], url_path="change-review-result")
+    def change_review_result(self, request, *args, **kwargs):
+        """Only the owning teacher may change a first-round decision during review."""
+        input_serializer = ReviewResultUpdateSerializer(data=request.data)
+        input_serializer.is_valid(raise_exception=True)
+        application = application_service.change_review_result(
+            application_id=kwargs.get("pk"),
+            target_status=input_serializer.validated_data["status"],
+            operator_user=request.user,
+        )
+        return ApiResponse.success(
+            data=self.get_serializer(application).data,
+            message="审核结果已更新",
+        )
+
+    @extend_schema(
+        tags=["申请管理"],
         summary="批量通过申请",
         request=ApplicationBatchActionSerializer,
         responses={200: ApplicationSerializer},
@@ -215,13 +265,17 @@ class ApplicationViewSet(BaseApiResponseViewSet):
     @extend_schema(
         tags=["申请管理"],
         summary="学生取消第二轮申请",
+        request=ApplicationCancelRequestSerializer,
         responses={200: None},
     )
     @action(detail=True, methods=["post"], url_path="cancel")
     def cancel(self, request, *args, **kwargs):
         """R3-06: 学生取消第二轮申请（释放名额）"""
+        input_serializer = ApplicationCancelRequestSerializer(data=request.data)
+        input_serializer.is_valid(raise_exception=True)
         application_service.cancel_second_round(
             application_id=kwargs.get("pk"),
             operator_user=request.user,
+            expected_version=input_serializer.validated_data["version"],
         )
         return ApiResponse.success(message="取消成功")

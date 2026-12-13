@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed } from 'vue'
 import { useTeacherStore } from '@/stores/teacher'
-import { ApplicationStatus } from '@/types'
+import { ApplicationStatus, AssignmentSource } from '@/types'
 import AppCard from '@/components/base/AppCard.vue'
 import QuotaBadge from '@/components/base/QuotaBadge.vue'
 
@@ -29,6 +29,7 @@ const admissionStats = computed(() => {
     round1: adms.filter((a) => a.source === '第一轮录取').length,
     round2: adms.filter((a) => a.source === '第二轮匹配').length,
     manual: adms.filter((a) => a.source === '管理员人工分配').length,
+    autoAssigned: adms.filter((a) => a.source === AssignmentSource.AUTO_ASSIGNED).length,
   }
 })
 
@@ -47,6 +48,7 @@ const progressBarWidth = computed(() => `${Math.min(100, usageRate.value)}%`)
     <h1 class="page-title">名额概览</h1>
     <p class="page-description">招生名额与申请情况统计</p>
 
+    <template v-if="teacher">
     <!-- 名额总览 -->
     <AppCard variant="default">
       <div class="quota-header">
@@ -128,6 +130,10 @@ const progressBarWidth = computed(() => `${Math.min(100, usageRate.value)}%`)
             <span class="source-label">管理员人工分配</span>
             <span class="source-value">{{ admissionStats.manual }}</span>
           </div>
+          <div class="source-row">
+            <span class="source-label">系统自动分配</span>
+            <span class="source-value">{{ admissionStats.autoAssigned }}</span>
+          </div>
           <div class="source-row source-row-total">
             <span class="source-label">合计</span>
             <span class="source-value">{{ admissionStats.total }}</span>
@@ -135,12 +141,15 @@ const progressBarWidth = computed(() => `${Math.min(100, usageRate.value)}%`)
         </div>
       </AppCard>
     </section>
+    </template>
+    <p v-else role="status" class="page-description">正在加载导师信息…</p>
   </div>
 </template>
 
 <style scoped>
 .page-container {
-  max-width: 1000px;
+  width: 100%;
+  max-width: none;
 }
 
 .page-title {

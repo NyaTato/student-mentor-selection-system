@@ -3,13 +3,13 @@
 
 权限：
 - 管理员：推进/回退状态、配置自动切换
-- 其他已认证用户：查看状态、查看历史
+- 学生、导师、管理员：查看状态、查看历史
 """
 from drf_spectacular.utils import extend_schema, extend_schema_view
 from rest_framework.decorators import action
 
 from apps.common.error_codes import ErrorCode
-from apps.common.permissions import IsAdmin, IsAuthenticated
+from apps.common.permissions import IsAdmin, IsAdminOrReadOnly, IsAuthenticated
 from apps.common.query_params import (
     AcademicYearIdSerializer,
     ToggleAutoSerializer,
@@ -55,7 +55,7 @@ class SystemStateViewSet(BaseApiResponseViewSet):
     def get_permissions(self):
         if self.action in ("create", "forward", "rollback"):
             return [IsAuthenticated(), IsAdmin()]
-        return [IsAuthenticated()]
+        return [IsAdminOrReadOnly()]
 
     def perform_create(self, serializer):
         # 调用 init_for_academic_year
@@ -151,10 +151,10 @@ class SystemStateScheduleViewSet(BaseApiResponseViewSet):
     permission_classes = [IsAuthenticated, IsAdmin]
 
     def get_permissions(self):
-        """查询接口（list/retrieve/next_transition）对所有登录用户开放，
+        """查询接口（list/retrieve/next_transition）对已知业务角色开放，
         写操作（create/update/partial_update/toggle_auto/update_by_year）保持 IsAdmin。"""
         if self.action in ("list", "retrieve", "next_transition"):
-            return [IsAuthenticated()]
+            return [IsAdminOrReadOnly()]
         return [IsAuthenticated(), IsAdmin()]
 
     def get_queryset(self):
@@ -255,7 +255,7 @@ class StateHistoryViewSet(ReadOnlyApiResponseViewSet):
 
     queryset = system_state_service.history_repository.get_queryset()
     serializer_class = StateHistorySerializer
-    permission_classes = [IsAuthenticated]
+    permission_classes = [IsAdminOrReadOnly]
 
     def get_queryset(self):
         queryset = self.queryset

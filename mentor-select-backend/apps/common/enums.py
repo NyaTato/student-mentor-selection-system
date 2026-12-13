@@ -11,6 +11,15 @@ class UserRole(models.IntegerChoices):
     ADMIN = 3, "管理员"
 
 
+class ImportTaskRole(models.IntegerChoices):
+    """Import task types; COMBINED is a workbook containing student and teacher sheets."""
+
+    STUDENT = UserRole.STUDENT.value, "学生"
+    TEACHER = UserRole.TEACHER.value, "导师"
+    ADMIN = UserRole.ADMIN.value, "管理员"
+    COMBINED = 4, "学生与导师"
+
+
 class UserStatus(models.IntegerChoices):
     USER_INACTIVE = 0, "未激活"
     ACTIVE = 1, "启用"
@@ -35,6 +44,7 @@ class ApplicationStatus(models.IntegerChoices):
     PENDING = 1, "待处理"
     APPROVED = 2, "已通过"
     REJECTED = 3, "已拒绝"
+    CANCELLED = 4, "已取消"
 
 
 class AdmissionSource(models.IntegerChoices):
@@ -62,11 +72,13 @@ class ImportTaskStatus(models.IntegerChoices):
     SUCCESS = 2, "成功"
     PARTIAL = 3, "部分成功"
     FAILED = 4, "失败"
+    CANCELLED = 5, "已取消"
 
 
 class ImportRowStatus(models.IntegerChoices):
     SUCCESS = 1, "成功"
     FAILED = 2, "失败"
+    PARTIAL = 3, "部分成功"
 
 
 class AutoAssignmentStatus(models.IntegerChoices):

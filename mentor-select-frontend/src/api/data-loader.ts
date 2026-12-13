@@ -7,9 +7,7 @@
  *     以及已迁移的业务模块
  *     applications / assignments / announcements / system /
  *     academic-years / teachers(profiles, quotas) / statistics
- *   - v1（/api/v1/，request）：**尚未迁移**的模块
- *     imports（导入任务/日志）、logs（操作日志/登录日志）
- *   - auth（登录/登出/刷新/me）：保留 v1（后端未提供 v2 等价接口）
+ *   - V1 路由仅由后端保留兼容；正常前端业务请求统一使用 V2。
  *
  * 角色范围（server authority）：
  *   后端在 queryset 层做角色裁剪，前端只请求当前角色**有权访问**的数据：
@@ -26,10 +24,10 @@
  *   不是全量，用它自行 count 会得出错误（偏大）的剩余名额。
  *
  * 分页：
- *   getList / getListV2 会自动翻完所有页（有界循环 + total/page_size 约束），
+ *   getListV2 会自动翻完所有页（有界循环 + total/page_size 约束），
  *   不再只取第一页（此前的「前 100 条截断」是错的）。
  */
-import { request, requestV2, errorStatus, type PaginatedData } from './http'
+import { requestV2, errorStatus, type PaginatedData } from './http'
 import {
   mapSystemState,
   mapAcademicYearStatus,
@@ -45,7 +43,9 @@ import {
   SystemState,
   AcademicYearStatus,
   ImportRowStatus,
+  ImportTaskRole,
   UserRole,
+  AccountStatus,
   type StudentInfo,
   type TeacherInfo,
   type AdminInfo,
@@ -96,6 +96,11 @@ interface BackendStudentProfile {
   updated_at: string
 }
 
+interface BackendUserStatus {
+  id: number
+  status: number
+}
+
 interface BackendTeacherProfile {
   /* v2 字段（canonical：id === user_id） */
   id: number          /* v2 teacher_id（== user_id） */
@@ -105,7 +110,12 @@ interface BackendTeacherProfile {
   college: string
   title: string
   research_area: string
+  majors?: string[]
+  responsible_majors?: string[]
   profile: string | null
+  contact?: string | null
+  phone?: string | null
+  email?: string | null
   graduation_direction: string | null
   thesis_topic: string | null
   student_requirement: string | null
@@ -122,10 +132,21 @@ interface BackendTeacherDirectory {
   college: string
   title: string
   research_area: string
+  responsible_majors?: string[]
+  profile: string | null
+  contact?: string | null
+  graduation_direction: string | null
+  thesis_topic: string | null
+  student_requirement: string | null
   has_quota: boolean
   max_quota: number | null
   admitted_count: number
   remaining_quota: number
+  applicant_count: number
+  effective_applicant_count?: number
+  pending_count?: number
+  round_admitted_count?: number
+  rejected_count?: number
 }
 
 interface BackendTeacherQuota {
@@ -135,6 +156,24 @@ interface BackendTeacherQuota {
   teacher_name: string
   teacher_number: string
   max_quota: number
+}
+
+export interface StudentClassSummary {
+  scope: string
+  total_student_accounts: number
+  active_student_accounts: number
+  profiled_student_accounts: number
+  students_with_class: number
+  students_without_class: number
+  student_accounts_without_profile: number
+  invalid_role_profile_count: number
+  deleted_student_accounts: number
+  deleted_student_profiles: number
+  duplicate_student_number_groups: number
+  class_total_matches_profiled_accounts: boolean
+  class_total_matches_account_total: boolean
+  difference_from_account_total: number
+  classes: Array<{ class_name: string; student_count: number }>
 }
 
 interface BackendAnnouncement {
@@ -161,7 +200,9 @@ interface BackendApplication {
   round: number
   round_display: string
   status: number
+  version: number
   status_display: string
+  auto_approved?: boolean
   created_at: string
   updated_at: string
 }
@@ -178,6 +219,7 @@ interface BackendAdmission {
   source: number
   source_display: string
   application: number | null
+  team_no?: string | null
   auto_assignment_log: number | null
   created_at: string
 }
@@ -237,6 +279,7 @@ interface BackendImportTask {
   role: number
   role_display: string
   status: number
+  retry_available?: boolean
   status_display: string
   file_name: string
   file_size: number
@@ -333,13 +376,15 @@ function toStudentInfo(b: BackendStudentProfile): StudentInfo {
  * 会得到偏大的剩余名额；只有后端 admitted_count 才是权威值。
  */
 function toTeacherInfo(
-  b: BackendTeacherProfile,
+  b: BackendTeacherProfile | BackendTeacherDirectory,
   directory: Map<number, BackendTeacherDirectory>,
 ): TeacherInfo {
-  const agg = directory.get(b.user_id)
+  const userId = 'user_id' in b ? b.user_id : b.teacher_id
+  const teacherId = 'id' in b ? b.id : b.teacher_id
+  const agg = 'remaining_quota' in b ? b : directory.get(userId)
   return {
-    id: b.user_id,                  /* id 字段保留 user_id（前端兼容） */
-    teacherPk: b.id,                /* v2 teacher_id（canonical 下与 user_id 相同） */
+    id: userId,                     /* id 字段保留 user_id（前端兼容） */
+    teacherPk: teacherId,           /* v2 teacher_id（canonical 下与 user_id 相同） */
     username: b.teacher_number,     /* v2 不返回 username，用工号兜底 */
     name: b.name,
     role: UserRole.TEACHER,
@@ -347,10 +392,17 @@ function toTeacherInfo(
     department: b.college,
     title: b.title,
     researchArea: b.research_area,
-    profile: b.profile ?? '',
+    phone: 'phone' in b ? b.phone ?? '' : '',
+    email: 'email' in b ? b.email ?? '' : '',
+    responsibleMajors: b.responsible_majors ?? ('majors' in b ? b.majors : undefined) ?? agg?.responsible_majors ?? [],
+    profile: b.contact ?? b.profile ?? '',
     /* 未配置名额 → maxQuota=0（视为已关闭，而不是「无限」） */
     maxQuota: agg?.max_quota ?? 0,
     currentAdmitted: agg?.admitted_count ?? 0,
+    applicantCount: agg && 'applicant_count' in agg ? agg.applicant_count : 0,
+    pendingApplicantCount: agg && 'pending_count' in agg ? agg.pending_count : 0,
+    roundAdmittedCount: agg && 'round_admitted_count' in agg ? agg.round_admitted_count : 0,
+    rejectedApplicantCount: agg && 'rejected_count' in agg ? agg.rejected_count : 0,
     projectDirection: b.graduation_direction ?? '',
     researchTopics: b.thesis_topic ?? '',
     requirements: b.student_requirement ?? '',
@@ -388,6 +440,8 @@ function toApplication(b: BackendApplication): Application {
     teacherId: b.teacher,
     round: b.round as 1 | 2,
     status: mapApplicationStatus(b.status),
+    autoApproved: Boolean(b.auto_approved),
+    version: b.version,
     createdAt: b.created_at,
     updatedAt: b.updated_at,
   }
@@ -401,6 +455,7 @@ function toAdmission(b: BackendAdmission): Admission {
     teacherId: b.teacher,
     source: mapAssignmentSource(b.source),
     applicationId: b.application,
+    teamNo: b.team_no ?? null,
     autoAssignmentLogId: b.auto_assignment_log,
     createdAt: b.created_at,
   }
@@ -455,10 +510,11 @@ function toImportTask(b: BackendImportTask): ImportTask {
   return {
     id: b.id,
     academicYearId: b.academic_year,
-    role: mapUserRole(b.role),
+    role: b.role === 4 ? ImportTaskRole.COMBINED : mapUserRole(b.role),
     fileName: b.file_name,
     fileSize: b.file_size,
     status: mapImportTaskStatus(b.status),
+    retryAvailable: Boolean(b.retry_available),
     totalRows: b.total_rows,
     successCount: b.success_count,
     failureCount: b.failed_count,
@@ -542,15 +598,6 @@ async function fetchAllPages<T>(fetchPage: PageFetcher<T>): Promise<T[]> {
   return items
 }
 
-/* 获取列表（自动翻页）— v1 */
-async function getList<T>(url: string, params?: Record<string, unknown>): Promise<T[]> {
-  return fetchAllPages<T>((page) =>
-    request.get<T[] | PaginatedData<T>>(url, {
-      params: { ...(params ?? {}), page, page_size: PAGE_SIZE },
-    }),
-  )
-}
-
 /* 获取列表（自动翻页）— v2 */
 async function getListV2<T>(url: string, params?: Record<string, unknown>): Promise<T[]> {
   return fetchAllPages<T>((page) =>
@@ -582,8 +629,8 @@ export interface LoadedData {
   systemState: SystemState
   systemStateSchedule: SystemStateSchedule | null
   stateHistory: StateHistory[]
-  students: StudentInfo[]
-  teachers: TeacherInfo[]
+  students: Array<StudentInfo & { status: AccountStatus }>
+  teachers: Array<TeacherInfo & { status: AccountStatus }>
   admins: AdminInfo[]
   announcements: Announcement[]
   applications: Application[]
@@ -626,12 +673,14 @@ export async function loadAllFromServer(options: LoadOptions): Promise<LoadedDat
   /* 确定当前学年 — 若传入的学年不存在或已 CLOSED，且存在 ACTIVE 学年，则自动切换到 ACTIVE */
   let yearId = options.currentAcademicYearId ?? null
   const activeYear = academicYears.find((y) => y.status === AcademicYearStatus.ACTIVE)
-  if (activeYear) {
+  if (academicYears.length === 0) {
+    yearId = null
+  } else if (activeYear) {
     const requestedYear = academicYears.find((y) => y.id === yearId)
     if (!requestedYear || requestedYear.status !== AcademicYearStatus.ACTIVE) {
       yearId = activeYear.id
     }
-  } else if (yearId === null) {
+  } else if (!academicYears.some((y) => y.id === yearId)) {
     yearId = academicYears[0]?.id ?? null
   }
 
@@ -651,15 +700,28 @@ export async function loadAllFromServer(options: LoadOptions): Promise<LoadedDat
    *    - 学生档案：后端按角色裁剪（学生→自己；导师→本学年与自己有申请/录取关系的学生；
    *      管理员→全部）。导师**必须带 academic_year**，否则后端返回空集。
    *    - 管理员档案：仅管理员 */
-  const [teachersRaw, studentsRaw, adminsRaw] = await Promise.all([
-    getListV2<BackendTeacherProfile>('teachers/list'),
+  const [teacherProfilesRaw, studentsRaw, adminsRaw, usersRaw] = await Promise.all([
+    isAdmin
+      ? getListV2<BackendTeacherProfile>('teachers/list')
+      : Promise.resolve(directoryRaw),
     hasRole
       ? getListV2<BackendStudentProfile>('students/list', isTeacher ? yearParams : undefined)
       : Promise.resolve([] as BackendStudentProfile[]),
     isAdmin
       ? getListV2<BackendAdminProfile>('admins/list')
       : Promise.resolve([] as BackendAdminProfile[]),
+    isAdmin
+      ? getListV2<BackendUserStatus>('users/list')
+      : Promise.resolve([] as BackendUserStatus[]),
   ])
+
+  /* 账号状态只对管理员读取；普通角色不能访问 users/list。 */
+  const accountStatuses = new Map(
+    usersRaw.map((user) => [
+      user.id,
+      user.status === 1 ? AccountStatus.ACTIVE : AccountStatus.DISABLED,
+    ]),
+  )
 
   /* 4. 申请 / 录取（v2，后端角色裁剪）— 仅角色已知时请求
    *    学生拿到的只有自己的申请与录取；导师只有与自己相关的；管理员全量。
@@ -717,24 +779,24 @@ export async function loadAllFromServer(options: LoadOptions): Promise<LoadedDat
     ).map(toAutoAssignmentLog)
   }
 
-  /* 8. 导入任务与日志（**尚未迁移 v2**，保留 v1；仅管理员） */
+  /* 8. 导入任务与日志（v2；仅管理员） */
   let importTasks: ImportTask[] = []
   let importLogs: ImportLog[] = []
   if (isAdmin) {
     const [tasksRaw, logsRaw] = await Promise.all([
-      getList<BackendImportTask>('imports/tasks/', yearParams),
-      getList<BackendImportLog>('imports/logs/', yearParams),
+      getListV2<BackendImportTask>('imports/tasks/', yearParams),
+      getListV2<BackendImportLog>('imports/logs/', yearParams),
     ])
     importTasks = tasksRaw.map(toImportTask)
     importLogs = logsRaw.map(toImportLog)
   }
 
-  /* 9. 操作 / 登录日志（**尚未迁移 v2**，保留 v1；仅管理员） */
+  /* 9. 操作 / 登录日志（v2；仅管理员） */
   let logs: LogEntry[] = []
   if (isAdmin) {
     const [opLogs, loginLogs] = await Promise.all([
-      getList<BackendOperationLog>('logs/operation/'),
-      getList<BackendLoginLog>('logs/login/'),
+      getListV2<BackendOperationLog>('logs/operation/'),
+      getListV2<BackendLoginLog>('logs/login/'),
     ])
     logs = [...opLogs.map(toLogEntry), ...loginLogs.map(toLogEntry)].sort(
       (a, b) => new Date(b.timestamp).getTime() - new Date(a.timestamp).getTime(),
@@ -742,9 +804,20 @@ export async function loadAllFromServer(options: LoadOptions): Promise<LoadedDat
   }
 
   /* 转换学生/导师/管理员 */
-  const students = studentsRaw.map((s) => toStudentInfo(s))
-  const teachers = teachersRaw.map((t) => toTeacherInfo(t, directory))
-  const admins = adminsRaw.map(toAdminInfo)
+  const students = studentsRaw.map((s) => ({
+    ...toStudentInfo(s),
+    status: accountStatuses.get(s.user_id) ?? (isAdmin ? AccountStatus.DISABLED : AccountStatus.ACTIVE),
+  }))
+  const teachers = teacherProfilesRaw.map((t) => ({
+    ...toTeacherInfo(t, directory),
+    status: 'user_id' in t
+      ? accountStatuses.get(t.user_id) ?? AccountStatus.DISABLED
+      : AccountStatus.ACTIVE,
+  }))
+  const admins = adminsRaw.map((admin) => ({
+    ...toAdminInfo(admin),
+    status: accountStatuses.get(admin.user_id) ?? AccountStatus.DISABLED,
+  }))
 
   /* 转换公告/申请/录取 */
   const announcements = announcementsRaw.map(toAnnouncement)
@@ -802,6 +875,10 @@ export async function refreshAnnouncements(academicYearId: number): Promise<Anno
   return data.map(toAnnouncement)
 }
 
+export async function refreshStudentClassSummary(): Promise<StudentClassSummary> {
+  return requestV2.get<StudentClassSummary>('statistics/students/classes/')
+}
+
 /**
  * 刷新导师列表（含汇总名额）。
  *
@@ -818,15 +895,48 @@ export async function refreshTeachers(academicYearId?: number): Promise<TeacherI
   return teachersRaw.map((t) => toTeacherInfo(t, directory))
 }
 
-export async function refreshStudents(): Promise<StudentInfo[]> {
+async function refreshAccountStatuses(): Promise<Map<number, AccountStatus>> {
+  const users = await getListV2<BackendUserStatus>('users/list')
+  return new Map(
+    users.map((user) => [
+      user.id,
+      user.status === 1 ? AccountStatus.ACTIVE : AccountStatus.DISABLED,
+    ]),
+  )
+}
+
+export async function refreshStudents(
+  includeAccountStatus = false,
+): Promise<Array<StudentInfo & { status?: AccountStatus }>> {
   const data = await getListV2<BackendStudentProfile>('students/list')
-  return data.map((s) => toStudentInfo(s))
+  const statuses = includeAccountStatus ? await refreshAccountStatuses() : null
+  return data.map((s) => ({
+    ...toStudentInfo(s),
+    ...(statuses ? { status: statuses.get(s.user_id) ?? AccountStatus.DISABLED } : {}),
+  }))
+}
+
+export async function refreshTeachersWithAccountStatus(academicYearId?: number) {
+  const [teachers, statuses] = await Promise.all([
+    refreshTeachers(academicYearId),
+    refreshAccountStatuses(),
+  ])
+  return teachers.map((teacher) => ({
+    ...teacher,
+    status: statuses.get(teacher.id) ?? AccountStatus.DISABLED,
+  }))
 }
 
 /* 刷新管理员列表 — v2 接口 GET /api/v2/admins/list */
 export async function refreshAdmins(): Promise<AdminInfo[]> {
-  const data = await getListV2<BackendAdminProfile>('admins/list')
-  return data.map(toAdminInfo)
+  const [data, statuses] = await Promise.all([
+    getListV2<BackendAdminProfile>('admins/list'),
+    refreshAccountStatuses(),
+  ])
+  return data.map((admin) => ({
+    ...toAdminInfo(admin),
+    status: statuses.get(admin.user_id) ?? AccountStatus.DISABLED,
+  }))
 }
 
 export async function refreshSystemState(academicYearId: number): Promise<{
@@ -865,4 +975,17 @@ export async function refreshAutoAssignmentLogs(
     academic_year: academicYearId,
   })
   return data.map(toAutoAssignmentLog)
+}
+
+/** Refresh only task metadata after an upload whose client result is uncertain. */
+export async function refreshImportTasks(academicYearId: number): Promise<ImportTask[]> {
+  const tasks = await getListV2<BackendImportTask>('imports/tasks/', {
+    academic_year: academicYearId,
+  })
+  return tasks.map(toImportTask)
+}
+
+export async function refreshImportLogs(taskId: number): Promise<ImportLog[]> {
+  const logs = await getListV2<BackendImportLog>('imports/logs/', { task: taskId })
+  return logs.map(toImportLog)
 }

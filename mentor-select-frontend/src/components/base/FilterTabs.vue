@@ -30,13 +30,19 @@ defineEmits<{
 <style scoped>
 .filter-options {
   display: flex;
+  flex: 0 1 auto;
+  max-width: 100%;
   gap: var(--spacing-xxs);
   background: var(--color-surface-2);
   padding: 2px;
   border-radius: var(--rounded-md);
+  overflow-x: auto;
+  overscroll-behavior-x: contain;
+  scrollbar-width: thin;
 }
 
 .filter-btn {
+  flex: 0 0 auto;
   padding: 4px 12px;
   border: none;
   background: transparent;
@@ -44,6 +50,7 @@ defineEmits<{
   font-size: var(--text-body-sm);
   border-radius: var(--rounded-sm);
   cursor: pointer;
+  white-space: nowrap;
   transition: background 0.15s, color 0.15s;
 }
 

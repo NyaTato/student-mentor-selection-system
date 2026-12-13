@@ -49,6 +49,7 @@ function handleConfirm() {
   <AppDialog
     :visible="visible"
     variant="danger"
+    :close-on-overlay="false"
     @update:visible="emit('update:visible', $event)"
   >
     <template #header>

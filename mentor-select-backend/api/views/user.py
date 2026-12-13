@@ -11,9 +11,12 @@ from rest_framework.decorators import api_view, permission_classes
 from rest_framework.permissions import AllowAny
 from rest_framework.request import Request
 from rest_framework.response import Response
+from django.db import transaction
+import json
 
 from api.schema import (
     ChangePasswordSerializer,
+    BatchUserStatusSerializer,
     IdSerializer,
     LoginSerializer,
     ResetPasswordSerializer,
@@ -23,7 +26,13 @@ from api.schema import (
 )
 from apps.common.permissions import IsAdmin, IsAuthenticated
 from apps.common.response import ApiResponse
+from apps.common.exceptions import AuthenticationFailedError
+from apps.common.enums import UserRole
+from apps.common.enums import OperationAction, UserStatus
+from apps.logs.models import OperationLog
+from apps.users.models import User
 from constant.error_code import ErrorCode
+from apps.users.services import AuthService
 from lib.service.user_service import UserService
 
 
@@ -51,13 +60,14 @@ def login(request: Request) -> Response:
     serializer = LoginSerializer(data=request.data)
     if not serializer.is_valid():
         return ApiResponse.error(code=ErrorCode.VALIDATION_ERROR, message="参数校验失败", data=serializer.errors)
-    user = UserService.login(
-        username=serializer.validated_data["username"],
-        password=serializer.validated_data["password"],
-    )
-    if user is None:
+    try:
+        auth_data = AuthService.login(
+            username=serializer.validated_data["username"],
+            password=serializer.validated_data["password"],
+        )
+    except AuthenticationFailedError:
         return ApiResponse.error(code=ErrorCode.LOGIN_FAILED, message="用户名或密码错误", http_status_code=401)
-    return ApiResponse.success(data=_user_to_dict(user), message="登录成功")
+    return ApiResponse.success(data=auth_data, message="登录成功")
 
 
 @api_view(["GET"])
@@ -67,6 +77,20 @@ def get_user(request: Request, user_id: int) -> Response:
 
     GET /api/v2/users/{user_id}
     """
+    actor_role = getattr(request.user, "role", None)
+    if actor_role not in {role.value for role in UserRole}:
+        return ApiResponse.error(
+            code=ErrorCode.PERMISSION_DENIED,
+            message="无权查看用户信息",
+            http_status_code=403,
+        )
+    if actor_role != UserRole.ADMIN.value and request.user.id != user_id:
+        return ApiResponse.error(
+            code=ErrorCode.PERMISSION_DENIED,
+            message="只能查看本人信息",
+            http_status_code=403,
+        )
+
     user = UserService.get_user(user_id)
     if user is None:
         return ApiResponse.error(code=ErrorCode.NOT_FOUND, message="用户不存在", http_status_code=404)
@@ -141,6 +165,19 @@ def change_password(request: Request, user_id: int) -> Response:
     权限：仅本人。修改他人密码一律 403（管理员改密码走 reset_password）。
     这是有意的契约收紧：旧实现允许任何已认证用户修改任意用户密码。
     """
+    if getattr(request.user, "role", None) == UserRole.STUDENT.value:
+        return ApiResponse.error(
+            code=ErrorCode.PERMISSION_DENIED,
+            message="学生账号密码由管理员统一管理，请联系管理员",
+            http_status_code=403,
+        )
+    allowed_roles = (UserRole.TEACHER.value, UserRole.ADMIN.value)
+    if getattr(request.user, "role", None) not in allowed_roles:
+        return ApiResponse.error(
+            code=ErrorCode.PERMISSION_DENIED,
+            message="当前角色无权修改密码",
+            http_status_code=403,
+        )
     if not getattr(request.user, "id", None) or request.user.id != user_id:
         return ApiResponse.error(
             code=ErrorCode.NOT_FOUND,
@@ -209,6 +246,69 @@ def enable_user(request: Request, user_id: int) -> Response:
         return ApiResponse.error(code=ErrorCode.VALIDATION_ERROR, message="参数校验失败", data=serializer.errors)
     affected = UserService.enable_user(user_id)
     return ApiResponse.success(data={"affected": affected}, message="启用成功")
+
+
+@api_view(["POST"])
+@permission_classes([IsAdmin])
+def batch_set_user_status(request: Request) -> Response:
+    """批量启用或禁用学生/导师账号；管理员账号始终拒绝。"""
+    serializer = BatchUserStatusSerializer(data=request.data)
+    if not serializer.is_valid():
+        return ApiResponse.error(
+            code=ErrorCode.VALIDATION_ERROR,
+            message="参数校验失败",
+            data=serializer.errors,
+        )
+
+    target_status = int(serializer.validated_data["status"])
+    target_ids = sorted(serializer.validated_data["user_ids"])
+    results = []
+    for user_id in target_ids:
+        try:
+            with transaction.atomic():
+                result, user = UserService.set_managed_account_status(user_id, target_status)
+                if result == "not_found":
+                    results.append({"user_id": user_id, "status": "failed", "reason": "账号不存在"})
+                    continue
+                if result == "role_not_allowed":
+                    results.append({"user_id": user_id, "status": "failed", "reason": "仅允许批量操作学生和导师账号"})
+                    continue
+                if result == "unchanged":
+                    results.append({"user_id": user_id, "status": "unchanged"})
+                    continue
+                if result != "updated" or user is None:
+                    results.append({"user_id": user_id, "status": "failed", "reason": "账号状态未更新"})
+                    continue
+
+                action = (
+                    OperationAction.UPDATE_USER.value
+                    if target_status == UserStatus.ACTIVE.value
+                    else OperationAction.DISABLE_USER.value
+                )
+                OperationLog.objects.create(
+                    user=request.user,
+                    action=action,
+                    target_type="user",
+                    target_id=user_id,
+                    detail=json.dumps(
+                        {"operation": "enable" if target_status == UserStatus.ACTIVE.value else "disable", "role": user.role},
+                        ensure_ascii=False,
+                    ),
+                    ip_address=request.META.get("REMOTE_ADDR") or "127.0.0.1",
+                )
+                results.append({"user_id": user_id, "status": "updated"})
+        except Exception:
+            # Keep partial-success semantics without returning internal exception details.
+            results.append({"user_id": user_id, "status": "failed", "reason": "状态更新失败"})
+
+    summary = {
+        "requested": len(target_ids),
+        "updated": sum(row["status"] == "updated" for row in results),
+        "unchanged": sum(row["status"] == "unchanged" for row in results),
+        "failed": sum(row["status"] == "failed" for row in results),
+        "results": results,
+    }
+    return ApiResponse.success(data=summary, message="批量状态操作完成")
 
 
 @api_view(["DELETE"])

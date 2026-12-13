@@ -7,11 +7,9 @@
  *     以及已迁移的业务模块 applications / assignments / announcements /
  *     system / academic-years / teachers(quotas) —— 见 api/urls.py 的 v2 业务路由，
  *     与 v1 共享同一批 View/Service，因此 v1、v2 读到的业务状态天然一致。
- *   - v1（/api/v1/，request）：**尚未迁移**的模块
- *     imports（上传/模板/错误报告）；auth（登录/登出/刷新/me）按后端契约保留 v1。
+ *   - V1 路由仅由后端保留兼容；正常前端业务请求统一使用 V2。
  *
- * request.get/post/put/patch/delete 已自动解包 ApiResponse.data。
- * request.raw 用于文件上传/下载（绕过自动解包，返回原始数据）。
+ * requestV2.* 自动解包 ApiResponse.data；文件响应保留 Blob 数据。
  *
  * v2 接口规范：
  *   - 路径风格：动作式（如 users/{id}/update、students/{id}/delete）
@@ -19,7 +17,8 @@
  *   - Student/Teacher/Admin 用各自档案主键（student_id/teacher_id/admin_id），非 user_id
  *   - 创建用户/学生/导师/管理员：password 必填
  */
-import { request, requestV2 } from './http'
+import { requestV2 } from './http'
+import { ApplicationStatus } from '@/types'
 
 /* ========== 1. 申请管理 ========== */
 
@@ -28,6 +27,8 @@ export interface SubmitApplicationBody {
   academic_year: number
   teacher: number
   round: number
+  /** Required by the server when modifying an existing first-round choice. */
+  version?: number
 }
 
 /** 批量操作申请的请求体 */
@@ -43,6 +44,7 @@ export interface ApplicationResult {
   teacher: number
   round: number
   status: number
+  version: number
   [key: string]: unknown
 }
 
@@ -73,6 +75,16 @@ export function rejectApplicationApi(id: number): Promise<ApplicationResult> {
   return requestV2.post(`applications/${id}/reject/`)
 }
 
+/** 修改已审核的第一轮决定；只允许申请所属导师调用。 */
+export function changeReviewResultApi(
+  id: number,
+  status: ApplicationStatus.ACCEPTED | ApplicationStatus.REJECTED,
+): Promise<ApplicationResult> {
+  return requestV2.post(`applications/${id}/change-review-result/`, {
+    status: status === ApplicationStatus.ACCEPTED ? 2 : 3,
+  })
+}
+
 /** 导师撤销第一轮已通过的录取；路径参数是申请 ID。 */
 export function revokeApprovalApi(applicationId: number): Promise<ApplicationResult> {
   return requestV2.post(`applications/${applicationId}/revoke-approval/`)
@@ -101,8 +113,8 @@ export function batchRejectApplicationApi(body: BatchApplicationBody): Promise<A
  * 后端端点：POST applications/{id}/cancel/
  * @param id 申请 ID
  */
-export function cancelApplicationApi(id: number): Promise<void> {
-  return requestV2.post(`applications/${id}/cancel/`)
+export function cancelApplicationApi(id: number, version: number): Promise<void> {
+  return requestV2.post(`applications/${id}/cancel/`, { version })
 }
 
 /* ========== 2. 系统状态 ========== */
@@ -322,10 +334,14 @@ export interface CreateTeacherBody {
   college: string
   title?: string
   research_area?: string
+  responsible_majors?: string[]
   profile?: string
   graduation_direction?: string
   thesis_topic?: string
   student_requirement?: string
+  /** Optional together: create the initial quota in this academic year. */
+  academic_year?: number
+  max_quota?: number
 }
 
 /** 更新导师请求体 — v2 不允许修改 teacher_number、user_id */
@@ -334,6 +350,7 @@ export interface UpdateTeacherBody {
   college?: string
   title?: string
   research_area?: string
+  responsible_majors?: string[]
   profile?: string
   graduation_direction?: string
   thesis_topic?: string
@@ -355,6 +372,51 @@ export interface QuotaItem {
 export interface BatchQuotaBody {
   academic_year: number
   quotas: QuotaItem[]
+}
+
+export interface TeacherBatchUpdateBody {
+  teacher_ids: number[]
+  academic_year?: number
+  filters?: { class_name?: string; college?: string; major?: string }
+  changes: {
+    profile?: string | null
+    research_area?: string
+    graduation_direction?: string | null
+    thesis_topic?: string | null
+    student_requirement?: string | null
+    max_quota?: number
+  }
+}
+
+export interface TeacherBatchPreview {
+  teachers: Array<{
+    teacher_id: number
+    teacher_number?: string
+    name?: string
+    status: 'ready' | 'excluded'
+    reason?: string
+    current?: Record<string, string | number | null>
+    proposed?: TeacherBatchUpdateBody['changes']
+  }>
+  selected_count: number
+  ready_count: number
+  excluded_count: number
+  changes: TeacherBatchUpdateBody['changes']
+}
+
+export interface TeacherBatchUpdateResult {
+  audit_id: number
+  success_count: number
+  failure_count: number
+  results: Array<{ teacher_id: number; teacher_number?: string; name?: string; status: 'success' | 'failed'; reason?: string }>
+}
+
+export function previewTeacherBatchUpdateApi(body: TeacherBatchUpdateBody): Promise<TeacherBatchPreview> {
+  return requestV2.post('teachers/profiles/batch-update-preview/', body)
+}
+
+export function applyTeacherBatchUpdateApi(body: TeacherBatchUpdateBody): Promise<TeacherBatchUpdateResult> {
+  return requestV2.post('teachers/profiles/batch-update/', { ...body, confirm: true })
 }
 
 /**
@@ -411,6 +473,23 @@ export interface AutoAssignPreviewBody {
   academic_year: number
 }
 
+export interface AutoAssignPreviewResult {
+  total_unassigned: number
+  available_teachers: number
+  total_remaining_quota: number
+  team_assignment_blocked: boolean
+  pending_team_count: number
+  team_block_message: string
+  team_issues: Array<{
+    team_id: number
+    team_no: string
+    member_count: number
+    status: number
+    reason: string
+  }>
+  previews: Array<Record<string, unknown>>
+}
+
 /** 执行自动分配请求体 */
 export interface AutoAssignRunBody {
   academic_year: number
@@ -425,13 +504,65 @@ export interface AutoAssignRevokeBody {
 
 /** 自动分配执行结果 */
 export interface AutoAssignRunResult {
-  log_id: number
-  total_unassigned: number
-  assigned_count: number
-  failed_count: number
+  log_id?: number | null
+  task_id?: number
+  status?: string
+  academic_year?: number
+  total_unassigned?: number
+  assigned_count?: number
+  failed_count?: number
   is_dry_run: boolean
   is_all_assigned: boolean
   [key: string]: unknown
+}
+
+export interface DurableTaskResult {
+  id: number
+  task_type: string
+  academic_year_id: number | null
+  phase: string
+  requested_by_name: string
+  status: 'PENDING' | 'RUNNING' | 'RETRY' | 'SUCCESS' | 'FAILED' | 'CANCELLED'
+  result: Record<string, unknown>
+  error_message: string
+  attempt_count: number
+  max_attempts: number
+  worker_id: string
+  cancel_requested: boolean
+  attempt_history: DurableTaskAttemptResult[]
+  created_at: string
+  started_at: string | null
+  finished_at: string | null
+}
+
+export interface DurableTaskAttemptResult {
+  id: number
+  attempt_number: number
+  worker_id: string
+  status: 'RUNNING' | 'SUCCESS' | 'RETRY' | 'FAILED' | 'CANCELLED' | 'EXPIRED'
+  result: Record<string, unknown>
+  error_message: string
+  started_at: string
+  heartbeat_at: string | null
+  lease_expires_at: string | null
+  finished_at: string | null
+}
+
+export function listDurableTasksApi(taskType: string, importTaskId?: number): Promise<DurableTaskResult[]> {
+  return requestV2.get('tasks/', {
+    params: {
+      task_type: taskType,
+      ...(importTaskId ? { import_task_id: importTaskId } : {}),
+    },
+  })
+}
+
+export function controlDurableTaskApi(taskId: number, action: 'cancel' | 'retry'): Promise<DurableTaskResult> {
+  return requestV2.post(`tasks/${taskId}/${action}/`)
+}
+
+export function retryImportTaskApi(importTaskId: number): Promise<DurableTaskResult> {
+  return requestV2.post(`imports/tasks/${importTaskId}/retry/`)
 }
 
 /** 撤销自动分配结果 */
@@ -458,7 +589,7 @@ export interface AdmissionResult {
  * 后端端点：POST assignments/auto-assign/preview/
  * @param body 预览参数（学年）
  */
-export function previewAutoAssignApi(body: AutoAssignPreviewBody): Promise<Record<string, unknown>> {
+export function previewAutoAssignApi(body: AutoAssignPreviewBody): Promise<AutoAssignPreviewResult> {
   return requestV2.post('assignments/auto-assign/preview/', body)
 }
 
@@ -603,6 +734,24 @@ export interface ResetPasswordBody {
   new_password: string
 }
 
+export interface BatchUserStatusBody {
+  user_ids: number[]
+  status: number
+}
+
+export interface BatchUserStatusResult {
+  requested: number
+  updated: number
+  unchanged: number
+  failed: number
+  results: Array<{ user_id: number; status: 'updated' | 'unchanged' | 'failed'; reason?: string }>
+}
+
+/** One server-side request for a set of student or teacher status changes. */
+export function batchSetUserStatusApi(body: BatchUserStatusBody): Promise<BatchUserStatusResult> {
+  return requestV2.post('users/batch-status', body)
+}
+
 /**
  * 创建用户
  * v2 端点：POST /api/v2/users/create
@@ -708,17 +857,61 @@ export interface UploadExcelParams {
   file: File
   role: number
   academic_year: number
+  preview_token?: string
+}
+
+export interface TeacherRosterPreview {
+  preview_token: string
+  total_rows: number
+  ready_count: number
+  exception_count: number
+  already_imported_count?: number
+  rows: Array<{
+    row_number: number
+    teacher_number: string
+    name: string
+    status: string
+    reason: string
+    action?: string
+    profile_id?: number | null
+    changes: string[]
+    profile_text?: string
+    title?: string
+    graduation_direction?: string
+    thesis_topic?: string
+    research_area?: string
+    responsible_majors?: string[]
+    max_quota?: string
+    student_requirement?: string
+  }>
+}
+
+export function previewTeacherRosterApi(params: UploadExcelParams): Promise<TeacherRosterPreview> {
+  const formData = new FormData()
+  formData.append('file', params.file)
+  formData.append('role', String(params.role))
+  formData.append('academic_year', String(params.academic_year))
+  return requestV2.post<TeacherRosterPreview>('imports/preview/', formData, { timeout: 60000 })
 }
 
 /** 上传 Excel 任务响应 */
 export interface UploadExcelResponse {
-  task_id: string
+  id: number
+  academic_year: number
+  role: number
+  status: number
+  file_name: string
+  file_size: number
+  total_rows: number
+  success_count: number
+  failed_count: number
+  finished_at: string | null
   [key: string]: unknown
 }
 
 /**
  * 上传 Excel 文件
- * 后端端点：POST imports/upload/
+ * 后端端点：POST /api/v2/imports/upload/
  * Content-Type: multipart/form-data
  * @param params 上传参数（文件、角色、学年）
  */
@@ -727,20 +920,43 @@ export function uploadExcelApi(params: UploadExcelParams): Promise<UploadExcelRe
   formData.append('file', params.file)
   formData.append('role', String(params.role))
   formData.append('academic_year', String(params.academic_year))
-  return request.raw.post('imports/upload/', formData, {
-    headers: { 'Content-Type': 'multipart/form-data' },
-  }) as unknown as Promise<UploadExcelResponse>
+  if (params.preview_token) formData.append('preview_token', params.preview_token)
+  /* Upload only persists the file and creates a durable task; the Worker imports asynchronously. */
+  return requestV2.post<UploadExcelResponse>('imports/upload/', formData, { timeout: 60000 })
 }
 
 /**
  * 下载导入模板
- * 后端端点：GET imports/template/
+ * 后端端点：GET /api/v2/imports/template/?role={role}
  * 返回二进制流（Excel 文件）
  */
-export function downloadImportTemplateApi(): Promise<Blob> {
-  return request.raw.get('imports/template/', {
+export function downloadImportTemplateApi(role: number, mode?: string): Promise<Blob> {
+  return requestV2.raw.get('imports/template/', {
+    params: { role, ...(mode ? { mode } : {}) },
     responseType: 'blob',
   }) as unknown as Promise<Blob>
+}
+
+export interface ImportTemplateField {
+  field: string
+  header: string
+  required: boolean
+  description: string
+}
+
+/** Field labels displayed in the import page, sourced from the same definitions as downloaded files. */
+export function getImportTemplateFieldsApi(role: number): Promise<ImportTemplateField[]> {
+  return requestV2.get<ImportTemplateField[]>('imports/template-fields/', { params: { role } })
+}
+
+export interface MajorChoice {
+  id: number
+  name: string
+}
+
+/** Canonical major dictionary shared by the student and teacher management forms. */
+export function listMajorChoicesApi(): Promise<MajorChoice[]> {
+  return requestV2.get<MajorChoice[]>('teachers/majors/')
 }
 
 /**
@@ -750,7 +966,7 @@ export function downloadImportTemplateApi(): Promise<Blob> {
  * @param taskId 导入任务 ID
  */
 export function downloadImportErrorReportApi(taskId: string | number): Promise<Blob> {
-  return request.raw.get(`imports/tasks/${taskId}/error-report/`, {
+  return requestV2.raw.get(`imports/tasks/${taskId}/error-report/`, {
     responseType: 'blob',
   }) as unknown as Promise<Blob>
 }

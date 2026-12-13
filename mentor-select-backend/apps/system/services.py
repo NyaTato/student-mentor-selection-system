@@ -23,7 +23,9 @@ from __future__ import annotations
 from django.db import transaction
 from django.utils import timezone
 
+from apps.applications.repositories import ApplicationRepository
 from apps.common.enums import (
+    AutoAssignmentStatus,
     StateTransitionType,
     SystemStateValue,
 )
@@ -72,6 +74,28 @@ class SystemStateService(BaseService):
 
     repository = SystemStateRepository()
     history_repository = StateHistoryRepository()
+    application_repository = ApplicationRepository()
+
+    @staticmethod
+    def _enqueue_first_round_auto_admission(academic_year_id, state, operator_user=None):
+        from apps.durable_tasks.services import DurableTaskService
+        DurableTaskService.enqueue(
+            "first_round_auto_admission",
+            {"academic_year_id": academic_year_id},
+            f"first-round-auto-admission:{academic_year_id}:{state.version}",
+            requested_by=operator_user,
+        )
+
+    def _ensure_review_complete(
+        self, current_state: int, academic_year_id: int
+    ) -> None:
+        if (
+            current_state == SystemStateValue.TEACHER_REVIEW.value
+            and self.application_repository.has_pending_first_round(academic_year_id)
+        ):
+            raise StateTransitionError(
+                "仍有第一轮申请待导师审核，暂不能推进到第二轮",
+            )
 
     # ===== 查询 =====
 
@@ -118,9 +142,40 @@ class SystemStateService(BaseService):
 
     # ===== 状态推进 =====
 
+    @staticmethod
+    def _ensure_auto_assignment_idle(
+        academic_year_id: int, current_state: int, allowed_task_id: int | None = None,
+    ):
+        if current_state != SystemStateValue.AUTO_ASSIGN.value:
+            return
+        from apps.assignments.models import AutoAssignmentLog
+        from apps.durable_tasks.models import DurableTask, TaskState
+
+        if AutoAssignmentLog.objects.filter(
+            academic_year_id=academic_year_id,
+            status=AutoAssignmentStatus.RUNNING.value,
+        ).exists():
+            raise BusinessException(
+                "自动分配正在运行，当前不能切换系统阶段",
+                code=ErrorCode.AUTO_ASSIGN_RUNNING,
+            )
+        active_tasks = DurableTask.objects.filter(
+            task_type="auto_assignment",
+            status__in=(TaskState.PENDING, TaskState.RETRY, TaskState.RUNNING),
+            payload__academic_year_id=academic_year_id,
+        )
+        if allowed_task_id is not None:
+            active_tasks = active_tasks.exclude(pk=allowed_task_id)
+        if active_tasks.exists():
+            raise BusinessException(
+                "自动分配任务仍在队列或执行中，当前不能切换系统阶段",
+                code=ErrorCode.AUTO_ASSIGN_RUNNING,
+            )
+
     @transaction.atomic
     def forward(
-        self, academic_year_id: int, operator_user=None
+        self, academic_year_id: int, operator_user=None,
+        auto_assignment_task_id: int | None = None,
     ) -> SystemState:
         """状态推进（正向一步）
 
@@ -129,14 +184,23 @@ class SystemStateService(BaseService):
         - FINISHED 是终态，不能继续推进
         - 记录 StateHistory
         """
-        state = self.get_by_academic_year(academic_year_id)
+        state = self.repository.get_by_academic_year_for_update(academic_year_id)
+        if state is None:
+            raise NotFoundError(
+                f"学年 {academic_year_id} 未初始化系统状态",
+            )
         current = state.current_state
+        self._ensure_auto_assignment_idle(
+            academic_year_id, current, allowed_task_id=auto_assignment_task_id,
+        )
         next_state = FORWARD_TRANSITIONS.get(current)
 
         if next_state is None:
             raise StateTransitionError(
                 f"当前状态 {state.get_current_state_display()} 不能继续推进",
             )
+
+        self._ensure_review_complete(current, academic_year_id)
 
         # 更新状态（通过 Repository，含乐观锁版本递增）
         state = self.repository.update(
@@ -147,6 +211,8 @@ class SystemStateService(BaseService):
                 "state_changed_at": timezone.now(),
             },
         )
+        if current == SystemStateValue.FIRST_ROUND_OPEN.value and next_state == SystemStateValue.TEACHER_REVIEW.value:
+            self._enqueue_first_round_auto_admission(academic_year_id, state, operator_user)
 
         # 记录历史（通过 Repository）
         self.history_repository.create(
@@ -194,8 +260,13 @@ class SystemStateService(BaseService):
         if len(reason.strip()) < 10:
             raise BusinessException("回退原因不能少于 10 个字符")
 
-        state = self.get_by_academic_year(academic_year_id)
+        state = self.repository.get_by_academic_year_for_update(academic_year_id)
+        if state is None:
+            raise NotFoundError(
+                f"学年 {academic_year_id} 未初始化系统状态",
+            )
         current = state.current_state
+        self._ensure_auto_assignment_idle(academic_year_id, current)
         prev_state = BACKWARD_TRANSITIONS.get(current)
 
         if prev_state is None:
@@ -213,7 +284,6 @@ class SystemStateService(BaseService):
                 "state_changed_at": timezone.now(),
             },
         )
-
         # 记录历史（通过 Repository）
         self.history_repository.create(
             academic_year_id=academic_year_id,
@@ -276,7 +346,11 @@ class SystemStateService(BaseService):
         Returns:
             更新后的 SystemState
         """
-        state = self.get_by_academic_year(academic_year_id)
+        state = self.repository.get_by_academic_year_for_update(academic_year_id)
+        if state is None:
+            raise NotFoundError(
+                f"学年 {academic_year_id} 未初始化系统状态",
+            )
         current = state.current_state
         next_state = FORWARD_TRANSITIONS.get(current)
 
@@ -284,6 +358,8 @@ class SystemStateService(BaseService):
             raise StateTransitionError(
                 f"当前状态 {state.get_current_state_display()} 不能继续推进",
             )
+
+        self._ensure_review_complete(current, academic_year_id)
 
         # 更新状态
         state = self.repository.update(
@@ -294,6 +370,8 @@ class SystemStateService(BaseService):
                 "state_changed_at": timezone.now(),
             },
         )
+        if current == SystemStateValue.FIRST_ROUND_OPEN.value and next_state == SystemStateValue.TEACHER_REVIEW.value:
+            self._enqueue_first_round_auto_admission(academic_year_id, state, None)
 
         # 记录历史（transition_type=AUTO）
         self.history_repository.create(

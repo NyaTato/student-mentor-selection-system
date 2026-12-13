@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { ref, computed } from 'vue'
+import { ref, computed, watch } from 'vue'
 import { useRouter } from 'vue-router'
 import { useAdminStore } from '@/stores/admin'
 import { SystemState, type StudentInfo } from '@/types'
@@ -16,6 +16,12 @@ import { getAutoAssignmentStatusBadge } from '@/utils/badges'
 const adminStore = useAdminStore()
 const router = useRouter()
 
+watch(
+  () => adminStore.currentAcademicYearId,
+  () => { void adminStore.refreshAutoAssignmentTeamGuard() },
+  { immediate: true },
+)
+
 /* ========== 阶段提示 ==========
  * PROJECT.md 7.11 / 9.5：人工分配仅在 AUTO_ASSIGN 或 FINISHED 阶段可用
  * 不在上述阶段时，分配按钮禁用（仅允许查看未匹配学生与可分配导师）
@@ -29,6 +35,17 @@ const isInAssignmentPhase = computed(
 /* ========== 未匹配学生 & 可分配导师 ========== */
 const unmatchedStudents = computed(() => adminStore.unmatchedStudents)
 const availableTeachers = computed(() => adminStore.availableTeachers)
+const studentPageSize = 20
+const studentPage = ref(1)
+const studentPageCount = computed(() => Math.max(1, Math.ceil(unmatchedStudents.value.length / studentPageSize)))
+const pagedUnmatchedStudents = computed(() => {
+  const start = (studentPage.value - 1) * studentPageSize
+  return unmatchedStudents.value.slice(start, start + studentPageSize)
+})
+
+watch(studentPageCount, (count) => {
+  if (studentPage.value > count) studentPage.value = count
+})
 
 /* ========== 分配弹窗 ========== */
 const modalVisible = ref(false)
@@ -111,6 +128,10 @@ async function handleAutoAssign() {
     return
   }
   const preview = adminStore.autoAssignPreview
+  if (preview.teamAssignmentBlocked) {
+    alert(preview.teamGuardError || preview.teamBlockMessage || '当前队伍状态尚未核对，请刷新后重试')
+    return
+  }
   if (preview.totalCandidates === 0) {
     alert('当前没有未匹配学生需要分配')
     return
@@ -158,6 +179,20 @@ function viewAutoResult(logId: number) {
       </span>
     </StateNotice>
 
+    <StateNotice v-if="adminStore.autoAssignPreview.teamAssignmentBlocked">
+      <StatusBadge variant="error" label="整队分配待处理" />
+      <span>
+        {{ adminStore.autoAssignPreview.teamGuardLoading
+          ? '正在核对当前学年的组队分配状态。'
+          : adminStore.autoAssignPreview.teamGuardError || adminStore.autoAssignPreview.teamBlockMessage }}
+      </span>
+      <ul v-if="adminStore.autoAssignPreview.teamIssues.length" class="team-block-list">
+        <li v-for="team in adminStore.autoAssignPreview.teamIssues" :key="team.team_id">
+          {{ team.team_no }} · {{ team.member_count }} 人：{{ team.reason }}
+        </li>
+      </ul>
+    </StateNotice>
+
     <!-- 自动分配入口 -->
     <section class="section">
       <div class="section-header">
@@ -182,7 +217,7 @@ function viewAutoResult(logId: number) {
           <div class="auto-assign-actions">
             <AppButton
               variant="primary"
-              :disabled="!isInAssignmentPhase || isExecutingAuto || adminStore.isAutoAssignRunning"
+              :disabled="!isInAssignmentPhase || isExecutingAuto || adminStore.isAutoAssignRunning || adminStore.autoAssignPreview.teamAssignmentBlocked"
               @click="handleAutoAssign"
             >
               {{ isExecutingAuto ? '分配中…' : '执行自动分配' }}
@@ -194,6 +229,9 @@ function viewAutoResult(logId: number) {
         </div>
         <p v-if="adminStore.autoAssignPreview.isInsufficient" class="auto-warning">
           导师总剩余名额不足，部分学生可能无法分配
+        </p>
+        <p v-if="adminStore.autoAssignPreview.teamBlockMessage" class="auto-warning">
+          {{ adminStore.autoAssignPreview.teamBlockMessage }}
         </p>
       </AppCard>
     </section>
@@ -215,7 +253,7 @@ function viewAutoResult(logId: number) {
             <div class="col-phone">电话</div>
             <div class="col-action">操作</div>
           </div>
-          <div v-for="s in unmatchedStudents" :key="s.id" class="table-row">
+          <div v-for="s in pagedUnmatchedStudents" :key="s.id" class="table-row">
             <div class="col-studentid">{{ s.studentId }}</div>
             <div class="col-name">{{ s.name }}</div>
             <div class="col-major">{{ s.major }}</div>
@@ -232,6 +270,14 @@ function viewAutoResult(logId: number) {
               </AppButton>
             </div>
           </div>
+          <nav v-if="unmatchedStudents.length > studentPageSize" class="student-pagination" aria-label="未匹配学生分页">
+            <span>{{ (studentPage - 1) * studentPageSize + 1 }}–{{ Math.min(studentPage * studentPageSize, unmatchedStudents.length) }} / {{ unmatchedStudents.length }}</span>
+            <div class="student-pagination-controls">
+              <button type="button" :disabled="studentPage <= 1" aria-label="上一页" @click="studentPage--">上一页</button>
+              <span>{{ studentPage }} / {{ studentPageCount }}</span>
+              <button type="button" :disabled="studentPage >= studentPageCount" aria-label="下一页" @click="studentPage++">下一页</button>
+            </div>
+          </nav>
         </div>
         <EmptyState
           v-else
@@ -310,7 +356,7 @@ function viewAutoResult(logId: number) {
 
     <!-- 分配弹窗 -->
     <Teleport to="body">
-      <div v-if="modalVisible" class="dialog-overlay" @click="closeModal">
+      <div v-if="modalVisible" class="dialog-overlay">
         <div class="dialog-content" @click.stop>
           <div class="dialog-header">
             <h2 class="dialog-title">分配导师</h2>
@@ -382,7 +428,8 @@ function viewAutoResult(logId: number) {
 
 <style scoped>
 .page-container {
-  max-width: 1200px;
+  width: 100%;
+  max-width: none;
 }
 
 .page-title {
@@ -431,12 +478,32 @@ function viewAutoResult(logId: number) {
   flex-direction: column;
 }
 
+.student-table {
+  width: 100%;
+  min-width: 0;
+  overflow-x: auto;
+}
+
 .student-table .table-header,
 .student-table .table-row {
   display: grid;
-  grid-template-columns: 1fr 1fr 1.4fr 0.8fr 1.2fr 1.2fr 1fr;
+  grid-template-columns:
+    minmax(150px, 1.1fr)
+    minmax(90px, 0.8fr)
+    minmax(150px, 1.1fr)
+    minmax(220px, 1.55fr)
+    minmax(110px, 0.9fr)
+    minmax(130px, 1fr)
+    minmax(140px, 0.9fr);
   gap: var(--spacing-sm);
   align-items: center;
+}
+
+@media (max-width: 1200px) and (min-width: 901px) {
+  .student-table .table-header,
+  .student-table .table-row {
+    min-width: 1064px;
+  }
 }
 
 .teacher-table .table-header,
@@ -473,11 +540,46 @@ function viewAutoResult(logId: number) {
   color: var(--color-ink);
 }
 
+/* 年级/班级是分配时的识别字段，桌面表格优先保持一行。 */
+.student-table .col-grade {
+  min-width: 0;
+  white-space: nowrap;
+}
+
 .col-action {
   display: flex;
   gap: var(--spacing-xs);
   flex-wrap: wrap;
 }
+
+.student-pagination {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  margin-top: 12px;
+  color: var(--color-ink-subtle);
+  font-size: 12px;
+}
+
+.student-pagination-controls {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.student-pagination-controls button {
+  min-height: 34px;
+  padding: 0 11px;
+  border: 1px solid var(--color-hairline);
+  border-radius: 9px;
+  background: var(--color-card);
+  color: var(--color-ink);
+  font: inherit;
+  cursor: pointer;
+}
+
+.student-pagination-controls button:disabled { cursor: not-allowed; opacity: .45; }
 
 /* 弹窗 */
 .dialog-overlay {
@@ -702,7 +804,8 @@ function viewAutoResult(logId: number) {
 
 /* 响应式 */
 @media (max-width: 900px) {
-  .table-header {
+  .student-table .table-header,
+  .teacher-table .table-header {
     display: none;
   }
   .student-table .table-row,
@@ -714,6 +817,13 @@ function viewAutoResult(logId: number) {
     border-radius: var(--rounded-md);
     margin-bottom: var(--spacing-sm);
   }
+  .student-table .table-row {
+    min-width: 0;
+  }
+  .student-table .col-grade {
+    white-space: normal;
+    overflow-wrap: anywhere;
+  }
   .col-action,
   .col-quota {
     grid-column: 1 / -1;
@@ -722,4 +832,12 @@ function viewAutoResult(logId: number) {
     grid-template-columns: 1fr;
   }
 }
+
+@media (max-width: 480px) {
+  .student-pagination { font-size: 11px; }
+  .student-pagination-controls { gap: 5px; }
+  .student-pagination-controls button { min-height: 36px; padding-inline: 9px; }
+}
+
+.team-block-list { flex-basis: 100%; margin: 0 0 0 24px; padding-left: 18px; color: var(--color-ink-muted); font-size: var(--text-caption); }
 </style>

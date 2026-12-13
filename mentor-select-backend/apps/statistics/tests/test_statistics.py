@@ -12,7 +12,10 @@ from datetime import timedelta
 from unittest.mock import MagicMock, patch
 
 import pytest
+from django.db import connection
+from django.test.utils import CaptureQueriesContext
 from django.utils import timezone
+from rest_framework.test import APIClient
 
 from apps.assignments.models import Admission, AutoAssignmentLog
 from apps.common.enums import (
@@ -385,3 +388,61 @@ class TestStatisticsAPI:
             f"/api/v1/statistics/dashboard/?academic_year={academic_year.id}"
         )
         assert resp.status_code in (401, 403)
+
+    def test_student_class_summary_reconciles_profiles_and_accounts(self):
+        """Class totals + empty class + profile-missing accounts are explicit."""
+        s1 = _create_student("20240011", "学生甲")
+        s2 = _create_student("20240012", "学生乙")
+        s3 = _create_student("20240013", "学生丙")
+        s4 = _create_student("20240014", "学生丁")
+        s1.class_name = " 数据一班 "
+        s1.save(update_fields=["class_name"])
+        s2.class_name = "数据一班"
+        s2.save(update_fields=["class_name"])
+        s3.class_name = "数据二班"
+        s3.save(update_fields=["class_name"])
+        s4.class_name = ""
+        s4.save(update_fields=["class_name"])
+        User.objects.create_user(
+            username="student_without_profile",
+            password="TestPass123!",
+            role=UserRole.STUDENT.value,
+            status=UserStatus.ACTIVE.value,
+        )
+
+        result = StatisticsService().get_student_class_summary()
+        assert result["total_student_accounts"] == 5
+        assert result["profiled_student_accounts"] == 4
+        assert result["students_with_class"] == 3
+        assert result["students_without_class"] == 1
+        assert result["student_accounts_without_profile"] == 1
+        assert result["class_total_matches_profiled_accounts"] is True
+        assert result["class_total_matches_account_total"] is False
+        assert result["difference_from_account_total"] == -1
+        assert result["classes"] == [
+            {"class_name": "数据一班", "student_count": 2},
+            {"class_name": "数据二班", "student_count": 1},
+        ]
+
+    def test_student_class_summary_uses_bounded_query_count(self):
+        _create_student("20240021", "学生甲")
+        student = StudentProfile.objects.get(student_number="20240021")
+        student.class_name = "数据一班"
+        student.save(update_fields=["class_name"])
+
+        with CaptureQueriesContext(connection) as captured:
+            result = StatisticsService().get_student_class_summary()
+
+        assert len(captured) == 5
+        assert result["total_student_accounts"] == 1
+        assert result["students_with_class"] == 1
+
+    def test_student_class_summary_api_is_admin_only(self, authenticated_client, admin_user, student_user):
+        authenticated_client.force_authenticate(user=admin_user)
+        response = authenticated_client.get("/api/v2/statistics/students/classes/")
+        assert response.status_code == 200, response.data
+        assert response.data["data"]["scope"]
+        student_api = APIClient()
+        student_api.force_authenticate(user=student_user)
+        forbidden = student_api.get("/api/v2/statistics/students/classes/")
+        assert forbidden.status_code in (401, 403)

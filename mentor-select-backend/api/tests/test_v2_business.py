@@ -1,6 +1,6 @@
 """v2 业务闭环测试
 
-覆盖 Task 02 要求的关键行为：
+覆盖核心业务闭环：
 1. v1 / v2 读取同一份状态（同一批 View 的兼容别名）
 2. 越权角色访问被拒
 3. 第一轮：修改 + 审核通过 + 审核拒绝
@@ -11,13 +11,15 @@
 8. imports / logs：仅管理员
 9. 名额：不得低于已录取人数
 
-注意：本模块只能由 Codex 在项目环境中运行验证；作者侧未执行（无 shell 权限）。
 """
 from __future__ import annotations
 
 import pytest
 from django.utils import timezone
+from django.db import connection
+from django.test.utils import CaptureQueriesContext
 from rest_framework.test import APIClient
+from unittest.mock import patch
 
 from apps.academic_year.models import AcademicYear
 from apps.announcements.models import Announcement
@@ -30,9 +32,13 @@ from apps.common.enums import (
     AutoAssignmentStatus,
     SystemStateValue,
     UserRole,
+    UserStatus,
 )
+from apps.common.error_codes import ErrorCode
+from apps.common.lock import LockAcquisitionError
 from apps.system.models import SystemState
-from apps.teachers.models import TeacherQuota
+from apps.teachers.models import TeacherProfile, TeacherQuota
+from apps.users.models import User
 
 pytestmark = pytest.mark.django_db
 
@@ -179,6 +185,23 @@ def test_imports_and_logs_are_admin_only():
         assert IsAdmin in view.permission_classes
 
 
+def test_auto_assignment_lock_contention_returns_conflict(api_admin_user):
+    """Redis 锁竞争应作为可重试冲突返回，不能成为未处理 500。"""
+    year = make_year()
+    with patch(
+        "apps.assignments.views.AutoAssignService.run",
+        side_effect=LockAcquisitionError("locked"),
+    ):
+        response = client_for(api_admin_user).post(
+            "/api/v2/assignments/auto-assign/run/",
+            {"academic_year": year.id, "dry_run": True},
+            format="json",
+        )
+
+    assert response.status_code == 409
+    assert response.json()["code"] == ErrorCode.AUTO_ASSIGN_RUNNING
+
+
 # ===== 3. 第一轮：修改 / 通过 / 拒绝 =====
 
 
@@ -199,9 +222,12 @@ def test_first_round_can_modify_pending_application(
 
     client = client_for(api_student_user)
     payload = {"academic_year": year.id, "teacher": api_teacher_user.id, "round": 1}
-    assert client.post("/api/v2/applications/", payload, format="json").status_code == 201
+    created = client.post("/api/v2/applications/", payload, format="json")
+    assert created.status_code == 201
+    assert created.data["data"]["version"] == 1
 
     payload["teacher"] = second.id
+    payload["version"] = created.data["data"]["version"]
     resp = client.post("/api/v2/applications/", payload, format="json")
     assert resp.status_code in (200, 201)
 
@@ -211,6 +237,46 @@ def test_first_round_can_modify_pending_application(
     assert apps.count() == 1
     assert apps.first().teacher_id == second.id
     assert apps.first().status == ApplicationStatus.PENDING.value
+    assert apps.first().version == 2
+
+
+def test_first_round_stale_version_is_rejected_without_overwriting(
+    api_student_user, api_student_profile, api_teacher_user, api_teacher_profile, api_admin_user
+):
+    from apps.users.models import User
+    from apps.teachers.models import TeacherProfile
+
+    second = User.objects.create_user(
+        username="stale_t2", password="pass12345", role=UserRole.TEACHER.value, status=1
+    )
+    TeacherProfile.objects.create(
+        user=second, teacher_number="TSTALE2", name="另一个导师", college="计算机学院"
+    )
+    year = make_year()
+    make_state(year, SystemStateValue.FIRST_ROUND_OPEN.value)
+    client = client_for(api_student_user)
+    payload = {"academic_year": year.id, "teacher": api_teacher_user.id, "round": 1}
+    created = client.post("/api/v2/applications/", payload, format="json")
+    assert created.status_code == 201
+
+    missing_version = client.post(
+        "/api/v2/applications/",
+        {**payload, "teacher": second.id},
+        format="json",
+    )
+    assert missing_version.status_code == 400
+    stale_payload = {**payload, "teacher": api_teacher_user.id, "version": 1}
+    current_payload = {**payload, "teacher": second.id, "version": 1}
+    changed = client.post("/api/v2/applications/", current_payload, format="json")
+    assert changed.status_code == 201
+    conflict = client.post("/api/v2/applications/", stale_payload, format="json")
+    assert conflict.status_code == 409
+    assert conflict.data["code"] == ErrorCode.VERSION_CONFLICT
+    application = Application.objects.get(
+        academic_year=year, student_id=api_student_user.id, round=1
+    )
+    assert application.teacher_id == second.id
+    assert application.version == 2
 
 
 def test_first_round_approve_creates_admission(
@@ -320,7 +386,11 @@ def test_second_round_immediate_admission_cancel_reapply(
     assert resp.status_code >= 400
 
     # 取消 -> 释放名额
-    cancel = client.post(f"/api/v2/applications/{app.id}/cancel/", {}, format="json")
+    cancel = client.post(
+        f"/api/v2/applications/{app.id}/cancel/",
+        {"version": app.version},
+        format="json",
+    )
     assert cancel.status_code == 200
     assert not Admission.objects.filter(academic_year=year).exists()
     assert not Application.objects.filter(id=app.id).exists()
@@ -368,11 +438,49 @@ def test_second_round_cancel_does_not_delete_unrelated_manual_admission(
     manual.save()
 
     cancel = client_for(api_student_user).post(
-        f"/api/v2/applications/{app.id}/cancel/", {}, format="json"
+        f"/api/v2/applications/{app.id}/cancel/",
+        {"version": app.version},
+        format="json",
     )
     assert cancel.status_code == 200
     assert not Admission.objects.filter(id=manual.id).exists()
     assert Admission.objects.filter(id=other_admission.id).exists()
+
+
+def test_second_round_cancel_rejects_stale_version_without_releasing_seat(
+    api_student_user, api_student_profile, api_teacher_user, api_teacher_profile
+):
+    year = make_year()
+    make_state(year, SystemStateValue.SECOND_ROUND_OPEN.value)
+    make_quota(year, api_teacher_user, 1)
+    make_application(
+        year, api_student_user, api_teacher_user, ApplicationRound.FIRST_ROUND.value,
+        ApplicationStatus.REJECTED.value,
+    )
+    client = client_for(api_student_user)
+    response = client.post(
+        "/api/v2/applications/",
+        {"academic_year": year.id, "teacher": api_teacher_user.id, "round": 2},
+        format="json",
+    )
+    assert response.status_code == 201
+    app = Application.objects.get(
+        academic_year=year, student_id=api_student_user.id, round=2
+    )
+    missing_version = client.post(
+        f"/api/v2/applications/{app.id}/cancel/", {}, format="json"
+    )
+    assert missing_version.status_code == 400
+    assert Admission.objects.filter(application=app).count() == 1
+    stale = client.post(
+        f"/api/v2/applications/{app.id}/cancel/",
+        {"version": app.version + 1},
+        format="json",
+    )
+    assert stale.status_code == 409
+    assert stale.data["code"] == ErrorCode.VERSION_CONFLICT
+    assert Application.objects.filter(pk=app.pk).exists()
+    assert Admission.objects.filter(application=app).count() == 1
 
 
 def test_second_round_requires_rejected_first_round(
@@ -780,6 +888,68 @@ def test_teacher_directory_exposes_aggregate_quota_only(
     assert "students" not in row and "student_ids" not in row
 
 
+def test_student_teacher_directory_hides_disabled_accounts_and_returns_public_details(
+    api_student_user, api_student_profile, api_teacher_user, api_teacher_profile,
+    api_admin_user, api_admin_profile,
+):
+    year = make_year()
+    make_quota(year, api_teacher_user, 3)
+    api_teacher_profile.profile = "公开简介"
+    api_teacher_profile.graduation_direction = "公开指导方向"
+    api_teacher_profile.thesis_topic = "公开课题"
+    api_teacher_profile.student_requirement = "公开要求"
+    api_teacher_profile.save()
+
+    disabled_user = User.objects.create_user(
+        username="disabled_teacher_directory", password="TestPass123",
+        role=UserRole.TEACHER.value, status=UserStatus.DISABLED.value,
+        is_active=False,
+    )
+    TeacherProfile.objects.create(
+        user=disabled_user, teacher_number="E2E-DISABLED-T", name="禁用导师",
+        college="测试学院", title="讲师", research_area="测试方向",
+    )
+    make_quota(year, disabled_user, 2)
+
+    response = client_for(api_student_user).get(
+        f"/api/v2/teachers/profiles/directory/?academic_year={year.id}"
+    )
+    assert response.status_code == 200
+    rows = response.json()["data"]
+    assert [row["teacher_id"] for row in rows] == [api_teacher_user.id]
+    row = rows[0]
+    assert row["profile"] == "公开简介"
+    assert row["graduation_direction"] == "公开指导方向"
+    assert row["thesis_topic"] == "公开课题"
+    assert row["student_requirement"] == "公开要求"
+    assert not {"username", "phone", "password", "students", "student_ids"}.intersection(row)
+
+    legacy_list = client_for(api_student_user).get("/api/v2/teachers/list")
+    assert legacy_list.status_code == 200
+    assert all(
+        teacher["user_id"] != disabled_user.id
+        for teacher in legacy_list.json()["data"]["list"]
+    )
+
+    # Detail routes must not bypass the public-directory visibility rule.
+    assert client_for(api_student_user).get(
+        f"/api/v2/teachers/{disabled_user.id}"
+    ).status_code == 404
+    assert client_for(api_student_user).get(
+        f"/api/v2/teachers/by_user/{disabled_user.id}"
+    ).status_code == 404
+    assert client_for(api_student_user).get(
+        f"/api/v2/teachers/by_number/E2E-DISABLED-T"
+    ).status_code == 404
+
+    # Administrators still need disabled profiles in management lists.
+    admin_list = client_for(api_admin_user).get("/api/v2/teachers/list")
+    assert admin_list.status_code == 200
+    assert disabled_user.id in {
+        teacher["user_id"] for teacher in admin_list.json()["data"]["list"]
+    }
+
+
 def test_teacher_directory_invalid_year_returns_400(
     api_student_user, api_student_profile
 ):
@@ -787,6 +957,34 @@ def test_teacher_directory_invalid_year_returns_400(
         "/api/v2/teachers/profiles/directory/?academic_year=abc"
     )
     assert resp.status_code == 400
+
+
+def test_student_teacher_directory_query_count_is_bounded_by_aggregates(
+    api_student_user, api_student_profile, api_teacher_user, api_teacher_profile,
+):
+    year = make_year()
+    make_quota(year, api_teacher_user, 3)
+    for index in range(5):
+        user = User.objects.create_user(
+            username=f"directory_scale_{index}", password="TestPass123",
+            role=UserRole.TEACHER.value, status=UserStatus.ACTIVE.value,
+            is_active=True,
+        )
+        TeacherProfile.objects.create(
+            user=user, teacher_number=f"E2E-SCALE-{index}", name=f"导师{index}",
+            college="测试学院", title="讲师", research_area="测试方向",
+        )
+        make_quota(year, user, 2)
+
+    with CaptureQueriesContext(connection) as captured:
+        response = client_for(api_student_user).get(
+            f"/api/v2/teachers/profiles/directory/?academic_year={year.id}"
+        )
+
+    assert response.status_code == 200
+    assert len(response.json()["data"]) == 6
+    # One grouped quota read, one grouped admission count, one joined public-profile read.
+    assert len(captured) == 3, [query["sql"] for query in captured.captured_queries]
 
 
 # ===== 10. 非法查询参数 -> 400（而非 500）=====
@@ -805,6 +1003,26 @@ def test_invalid_query_param_returns_400_not_500(
 ):
     resp = client_for(api_admin_user).get(path)
     assert resp.status_code == 400
+
+
+def test_unknown_role_cannot_read_all_admissions(
+    api_student_user, api_student_profile, api_teacher_user, api_teacher_profile
+):
+    """角色值异常的已认证账号不能落入管理员的全量录取查询范围。"""
+    from apps.users.models import User
+
+    year = make_year()
+    make_admission(year, api_student_user, api_teacher_user)
+    unknown_role = User.objects.create_user(
+        username="unknown_role_user", password="pass12345", role=99, status=1
+    )
+
+    response = client_for(unknown_role).get(
+        f"/api/v2/assignments/admissions/?academic_year={year.id}"
+    )
+    assert response.status_code == 200
+    assert response.json()["data"]["total"] == 0
+    assert response.json()["data"]["list"] == []
 
 
 # ===== 11. 撤销第一轮录取（POST applications/{id}/revoke-approval/）=====

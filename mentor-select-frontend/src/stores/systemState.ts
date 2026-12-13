@@ -12,7 +12,7 @@ import { useSharedStore } from './shared'
  */
 export const useSystemStateStore = defineStore('systemState', () => {
   const sharedStore = useSharedStore()
-  const { systemState } = storeToRefs(sharedStore)
+  const { systemState, currentAcademicYearId } = storeToRefs(sharedStore)
 
   const stateLabel: Record<SystemState, string> = {
     [SystemState.INIT]: '未开启',
@@ -24,7 +24,9 @@ export const useSystemStateStore = defineStore('systemState', () => {
   }
 
   const currentState = computed(() => systemState.value)
-  const label = computed(() => stateLabel[systemState.value])
+  const label = computed(() =>
+    currentAcademicYearId.value > 0 ? stateLabel[systemState.value] : '未配置学年',
+  )
 
   return {
     currentState,

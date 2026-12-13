@@ -126,7 +126,7 @@ function handleToggleAuto(value: boolean) {
         <div class="col-time">
           <el-date-picker
             :model-value="fieldValue(row)"
-            type="datetime-local"
+            type="datetime"
             format="YYYY-MM-DD HH:mm"
             value-format="YYYY-MM-DDTHH:mm"
             placeholder="选择时间"

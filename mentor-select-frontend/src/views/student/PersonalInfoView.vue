@@ -9,7 +9,7 @@ const studentStore = useStudentStore()
 /* 当前学生 — 学号、姓名、专业、年级、院系为只读，手机号可修改 */
 const student = computed(() => studentStore.currentStudent)
 
-const phone = ref(student.value.phone)
+const phone = ref(student.value?.phone ?? '')
 const saveSuccess = ref(false)
 const phoneError = ref('')
 
@@ -49,7 +49,7 @@ async function handleSave() {
     <h1 class="page-title">个人信息</h1>
     <p class="page-description">查看和修改个人信息</p>
 
-    <AppCard variant="default">
+    <AppCard v-if="student" variant="default">
       <form class="info-form" @submit.prevent="handleSave">
         <div class="form-grid">
           <!-- 只读字段：学号 -->
@@ -103,6 +103,7 @@ async function handleSave() {
         </div>
       </form>
     </AppCard>
+    <p v-else role="status" class="page-description">正在加载个人资料…</p>
   </div>
 </template>
 

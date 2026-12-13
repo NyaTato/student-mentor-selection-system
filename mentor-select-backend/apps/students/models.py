@@ -26,6 +26,7 @@ class StudentProfile(BaseModel):
     department = models.CharField("院系", max_length=128, null=True, blank=True)
     # v2 API 学生详情/自助改电话使用；导师仅在存在真实申请/录取关系时可见
     phone = models.CharField("电话号码", max_length=20, null=True, blank=True)
+    email = models.EmailField("邮箱", max_length=254, null=True, blank=True)
 
     objects = SoftDeleteManager()
     all_objects = AllObjectsManager()

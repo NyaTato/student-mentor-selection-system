@@ -18,6 +18,9 @@ ID 契约（v2）：响应中的 `id` 与 `user_id` 均为 canonical user_id。
 因此 `phone`、`name`、`student_number` 等字段随整条记录一并裁剪
 （未授权用户看不到记录，而非「看得到记录但 phone 为 null」）。
 """
+from urllib.parse import quote
+
+from django.http import HttpResponse
 from rest_framework.decorators import api_view, permission_classes
 from rest_framework.request import Request
 from rest_framework.response import Response
@@ -29,11 +32,65 @@ from api.schema import (
     StudentPhoneUpdateSerializer,
     StudentUpdateSerializer,
 )
+from apps.academic_year.models import AcademicYear
+from apps.common.query_params import AcademicYearIdSerializer
+from apps.students.services import StudentProfileService
 from apps.common.enums import UserRole
 from apps.common.permissions import IsAdmin, IsAuthenticated
 from apps.common.response import ApiResponse
 from constant.error_code import ErrorCode
 from lib.service.student_service import StudentService
+
+student_profile_service = StudentProfileService()
+
+
+def _report_year(request):
+    serializer = AcademicYearIdSerializer(data=request.query_params)
+    if not serializer.is_valid():
+        return None, ApiResponse.error(
+            code=ErrorCode.VALIDATION_ERROR,
+            message="参数校验失败",
+            data=serializer.errors,
+        )
+    year = AcademicYear.objects.filter(pk=serializer.validated_data["academic_year"]).first()
+    if year is None:
+        return None, ApiResponse.error(
+            code=ErrorCode.NOT_FOUND,
+            message="学年不存在",
+            http_status_code=404,
+        )
+    return year, None
+
+
+@api_view(["GET"])
+@permission_classes([IsAdmin])
+def first_round_student_report(request: Request) -> Response:
+    """管理员读取全体学生档案和该学年的第一轮真实录取结果。"""
+    year, error = _report_year(request)
+    if error is not None:
+        return error
+    return ApiResponse.success(
+        data=student_profile_service.first_round_report(year.pk),
+        message="查询成功",
+    )
+
+
+@api_view(["GET"])
+@permission_classes([IsAdmin])
+def export_first_round_student_report(request: Request):
+    """管理员导出当前学年全体学生的非敏感第一轮录取信息。"""
+    year, error = _report_year(request)
+    if error is not None:
+        return error
+    workbook = student_profile_service.export_first_round_report(year)
+    filename = f"{year.name}_学生第一轮导师录取情况.xlsx"
+    response = HttpResponse(
+        workbook.getvalue(),
+        content_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+    )
+    response["Content-Disposition"] = f"attachment; filename*=UTF-8''{quote(filename)}"
+    response["Cache-Control"] = "private, no-store"
+    return response
 
 
 def _student_to_dict(student) -> dict:
@@ -180,7 +237,10 @@ def update_student_phone(request: Request, student_id: int) -> Response:
     权限：仅学生本人或管理员（收紧：不允许任意已认证用户修改他人手机号）。
     """
     user = getattr(request, "user", None)
-    is_self = getattr(user, "id", None) == student_id
+    is_self = (
+        getattr(user, "role", None) == UserRole.STUDENT.value
+        and getattr(user, "id", None) == student_id
+    )
     is_admin = user is not None and user.role == int(UserRole.ADMIN)
     if not (is_self or is_admin):
         return ApiResponse.error(
@@ -204,7 +264,7 @@ def update_student_phone(request: Request, student_id: int) -> Response:
 @api_view(["DELETE"])
 @permission_classes([IsAdmin])
 def delete_student(request: Request, student_id: int) -> Response:
-    """删除学生（软删除，保留历史外键）
+    """物理删除学生；存在历史外键引用时拒绝删除。
 
     DELETE /api/v2/students/{student_id}/delete
     """

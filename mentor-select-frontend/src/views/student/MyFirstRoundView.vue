@@ -50,7 +50,7 @@ const isModified = computed(() => {
 })
 
 function goModify() {
-  router.push('/student/first-round/apply')
+  router.push('/student/teachers')
 }
 </script>
 
@@ -60,7 +60,7 @@ function goModify() {
     <p class="page-description">查看和修改第一轮申请</p>
 
     <!-- 有申请：展示志愿详情 -->
-    <AppCard v-if="application && teacher" variant="default">
+    <AppCard v-if="application && teacher" class="student-application-card" variant="default">
       <!-- 状态行 -->
       <div class="status-row">
         <span class="row-label">当前状态</span>
@@ -85,6 +85,18 @@ function goModify() {
           <div class="info-item info-item-full">
             <span class="info-key">研究方向</span>
             <span class="info-val">{{ teacher.researchArea }}</span>
+          </div>
+          <div class="info-item info-item-full">
+            <span class="info-key">指导方向</span>
+            <span class="info-val">{{ teacher.projectDirection || '暂无信息' }}</span>
+          </div>
+          <div class="info-item info-item-full">
+            <span class="info-key">课题题目</span>
+            <span class="info-val">{{ teacher.researchTopics || '暂无信息' }}</span>
+          </div>
+          <div class="info-item info-item-full">
+            <span class="info-key">对学生要求</span>
+            <span class="info-val">{{ teacher.requirements || '暂无信息' }}</span>
           </div>
         </div>
       </div>
@@ -208,9 +220,40 @@ function goModify() {
 
 /* 响应式：窄屏单列 */
 @media (max-width: 600px) {
+  .page-description {
+    margin-bottom: 12px;
+  }
+
+  :deep(.student-application-card.card-default) {
+    padding: 14px;
+  }
+
+  .status-row {
+    padding-bottom: 10px;
+    margin-bottom: 12px;
+  }
+
+  .info-block {
+    margin-bottom: 12px;
+  }
+
+  .teacher-name {
+    margin-bottom: 10px;
+  }
+
   .info-grid,
   .time-grid {
     grid-template-columns: 1fr;
+    gap: 10px;
+  }
+
+  .time-grid {
+    padding-top: 12px;
+    margin-bottom: 12px;
+  }
+
+  .actions {
+    padding-top: 12px;
   }
 }
 </style>

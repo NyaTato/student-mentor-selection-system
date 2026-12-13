@@ -1,10 +1,7 @@
-"""导入模块 Celery 任务
+"""Excel 导入任务适配层。
 
-依据 DATABASE.md 9.1：
-- Excel 导入为异步操作（耗时，不阻塞 API）
-
-任务：
-- process_excel_import: 异步处理 Excel 导入
+生产导入队列由 MySQL Durable Worker 领取，不能从这个旧 Celery 入口
+伪造成功状态；真正的执行入口是 ``run_import_task``。
 """
 from __future__ import annotations
 
@@ -18,19 +15,18 @@ from apps.monitoring.decorators import track_time
 logger = get_logger("imports.tasks")
 
 
+def run_import_task(payload, *, heartbeat, cancelled):
+    """Durable worker entry point; unlike the legacy Celery stub it executes work."""
+    from apps.imports.services import ExcelImportService
+    return ExcelImportService.process_queued_task(
+        payload["import_task_id"], heartbeat=heartbeat, cancelled=cancelled,
+    )
+
+
 @shared_task(bind=True, name="imports.process_excel_import")
 @track_time(metric_type="celery")
 def process_excel_import(self, task_id: int):
-    """异步处理 Excel 导入
-
-    从文件路径读取 Excel 内容，执行导入流程。
-
-    Args:
-        task_id: 导入任务 ID
-
-    Returns:
-        导入结果摘要
-    """
+    """兼容旧 Celery 调用者；只报告已完成任务，拒绝假成功。"""
     logger.info("Excel import task started: task_id=%s", task_id)
 
     task_repo = ImportTaskRepository()
@@ -51,17 +47,8 @@ def process_excel_import(self, task_id: int):
             logger.warning("Import task already completed: task_id=%s, status=%s", task_id, task.status)
             return {"task_id": task_id, "status": "already_completed"}
 
-        # 实际导入逻辑已在 ExcelImportService.upload_and_import 中同步执行
-        # 此任务用于异步重试或补充处理
-        logger.info("Excel import task completed: task_id=%s", task_id)
-
-        return {
-            "task_id": task_id,
-            "status": "success",
-            "total_rows": task.total_rows,
-            "success_count": task.success_count,
-            "failed_count": task.failed_count,
-        }
+        logger.error("Legacy Celery import entry point is disabled: task_id=%s", task_id)
+        return {"task_id": task_id, "status": "durable_worker_required"}
 
     except Exception as exc:
         logger.error("Excel import task failed: task_id=%s, error=%s", task_id, exc)

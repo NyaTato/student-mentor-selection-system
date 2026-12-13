@@ -127,10 +127,12 @@ class TestTeacherProfileService:
 
     def test_delete_teacher_profile(self, teacher_profile):
         service = TeacherProfileService()
-        service.delete(teacher_profile.user_id)
-        assert not TeacherProfile.objects.filter(
-            user_id=teacher_profile.user_id
+        user_id = teacher_profile.user_id
+        service.delete(user_id)
+        assert not TeacherProfile.all_objects.filter(
+            user_id=user_id
         ).exists()
+        assert not User.all_objects.filter(pk=user_id).exists()
 
 
 @pytest.mark.django_db

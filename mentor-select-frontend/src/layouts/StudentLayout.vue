@@ -3,24 +3,27 @@ import { computed } from 'vue'
 import {
   DataAnalysis,
   Document,
-  EditPen,
   HomeFilled,
   List,
   Reading,
   Tickets,
   User,
+  UserFilled,
 } from '@element-plus/icons-vue'
 import { useStudentStore } from '@/stores/student'
+import { useAuthStore } from '@/stores/auth'
 import { SystemState } from '@/types'
 import BaseLayout from './BaseLayout.vue'
 import NavItem from '@/components/base/NavItem.vue'
-import NavBrand from '@/components/base/NavBrand.vue'
+import SchoolBrand from '@/components/base/SchoolBrand.vue'
+import UserIdentityChip from '@/components/base/UserIdentityChip.vue'
 import NavGroupLabel from '@/components/base/NavGroupLabel.vue'
 import NavDivider from '@/components/base/NavDivider.vue'
 import NavLogout from '@/components/base/NavLogout.vue'
 import AcademicYearSelector from '@/components/base/AcademicYearSelector.vue'
 
 const studentStore = useStudentStore()
+const authStore = useAuthStore()
 
 const state = computed(() => studentStore.systemState)
 
@@ -40,22 +43,21 @@ const showHistory = computed(() => state.value === SystemState.FINISHED)
 <template>
   <BaseLayout>
     <template #header>
-      <AcademicYearSelector variant="display" />
+      <div class="header-context">
+        <AcademicYearSelector variant="display" />
+        <UserIdentityChip :name="studentStore.currentStudent?.name || authStore.user?.name || ''" :role="authStore.user?.role ?? ''" />
+      </div>
     </template>
     <template #sidebar>
-      <NavBrand
-        :name="studentStore.currentStudent?.name ?? ''"
-        :subtitle="studentStore.currentStudent?.studentId ?? ''"
-        :icon="User"
-      />
+      <SchoolBrand />
       <NavItem to="/student/dashboard" label="首页" :icon="HomeFilled" />
       <NavItem to="/student/personal-info" label="个人信息" :icon="User" />
+      <NavItem to="/student/team" label="我的队伍" :icon="UserFilled" />
 
       <!-- 第一轮专属页面 -->
       <template v-if="showFirstRound">
         <NavGroupLabel label="第一轮" />
         <NavItem to="/student/teachers" label="导师列表" :icon="List" />
-        <NavItem to="/student/first-round/apply" label="填报志愿" :icon="EditPen" />
       </template>
 
       <template v-if="showFirstRoundMy">

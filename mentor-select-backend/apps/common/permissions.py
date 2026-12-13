@@ -76,7 +76,11 @@ class IsAdminOrReadOnly(BasePermission):
         if not (request.user and request.user.is_authenticated):
             return False
         if request.method in SAFE_METHODS:
-            return True
+            return request.user.role in (
+                UserRole.STUDENT.value,
+                UserRole.TEACHER.value,
+                UserRole.ADMIN.value,
+            )
         return request.user.role == UserRole.ADMIN.value
 
 

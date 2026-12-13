@@ -148,7 +148,7 @@ async function handleDelete(ann: Announcement) {
     </section>
 
     <!-- 新增/编辑弹窗 -->
-    <div v-if="modalVisible" class="modal-overlay" @click.self="closeModal">
+    <div v-if="modalVisible" class="modal-overlay">
       <div class="modal-card">
         <h3 class="modal-title">
           {{ editingId === null ? '发布公告' : '编辑公告' }}
@@ -196,7 +196,8 @@ async function handleDelete(ann: Announcement) {
 
 <style scoped>
 .page-container {
-  max-width: 1000px;
+  width: 100%;
+  max-width: none;
 }
 
 .page-title {
